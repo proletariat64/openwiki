@@ -139,11 +139,18 @@ async function printCronSchedules(
 export async function runIngestCommand(
   command: Extract<CliCommand, { kind: "ingest" }>,
 ): Promise<void> {
+  const controller = new AbortController();
+  const cancelAtBoundary = (): void => controller.abort();
+  process.once("SIGINT", cancelAtBoundary);
+  process.once("SIGTERM", cancelAtBoundary);
   try {
     const result = await runOpenWikiIngestion(process.cwd(), {
+      adoptLegacy: command.adoptLegacy,
       debug: isDebugMode(),
+      localMarkdownIntent: command.localMarkdownIntent,
       modelId: command.modelId,
       scheduledOnly: command.scheduledOnly,
+      signal: controller.signal,
       target: command.target,
       onEvent: (event) => {
         if (event.type === "text" && event.source !== "subgraph") {
@@ -168,6 +175,9 @@ export async function runIngestCommand(
     process.stderr.write(`${getErrorMessage(error)}\n`);
     writePrintErrorDiagnostics(error);
     process.exitCode = 1;
+  } finally {
+    process.off("SIGINT", cancelAtBoundary);
+    process.off("SIGTERM", cancelAtBoundary);
   }
 }
 

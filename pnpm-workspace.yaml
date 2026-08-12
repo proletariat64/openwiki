@@ -1,6 +1,9 @@
 allowBuilds:
   better-sqlite3: true
   esbuild: true
+patchedDependencies:
+  "@langchain/openai@1.5.5": .pnpm-patches/@langchain__openai@1.5.5.patch
+  "deepagents@1.12.0": .pnpm-patches/deepagents@1.12.0.patch
 # Force patched versions of transitive dev-only dependencies flagged by
 # Dependabot. js-yaml is pulled in only by @changesets/cli (both majors coexist,
 # so each keeps its own patched line) and undici only by jsdom via vitest. None

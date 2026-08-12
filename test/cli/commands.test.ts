@@ -395,11 +395,42 @@ describe("parseCommand — ingest", () => {
 
   test("ingest defaults to non-scheduled mode", () => {
     expect(parseCommand(["ingest", "web-search"])).toMatchObject({
+      adoptLegacy: false,
       kind: "ingest",
+      localMarkdownIntent: "update",
       target: "web-search",
       scheduledOnly: false,
       print: false,
     });
+  });
+
+  test("parses explicit local Markdown batch controls", () => {
+    expect(
+      parseCommand(["ingest", "local-markdown", "--rebuild", "--adopt-legacy"]),
+    ).toMatchObject({
+      adoptLegacy: true,
+      kind: "ingest",
+      localMarkdownIntent: "rebuild",
+    });
+    expect(
+      parseCommand(["ingest", "local-markdown", "--replan"]),
+    ).toMatchObject({ localMarkdownIntent: "replan" });
+    expect(
+      parseCommand(["ingest", "local-markdown", "--retry-failed"]),
+    ).toMatchObject({ localMarkdownIntent: "retry-failed" });
+  });
+
+  test("rejects conflicting local Markdown batch intents", () => {
+    const result = parseCommand([
+      "ingest",
+      "local-markdown",
+      "--rebuild",
+      "--replan",
+    ]);
+    expect(result.kind).toBe("error");
+    if (result.kind === "error") {
+      expect(result.message).toMatch(/cannot be combined/u);
+    }
   });
 
   test("invalid ingest targets mention the scheduled flag in usage", () => {

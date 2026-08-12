@@ -80,6 +80,7 @@ describe("createConnectorSynthesisGuidance per connector", () => {
     google: "For Gmail evidence, classify each candidate item",
     hackernews: "Treat low-engagement Hacker News items as watchlist",
     langsmith: "openwiki_read_raw_item",
+    "local-markdown": "deterministic batch compiler",
     notion: "Prefer Notion pages edited in the ingestion window",
     slack: "Route direct work requests, mentions, deadlines",
     "web-search": "Treat web search results as source-backed only",

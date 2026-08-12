@@ -1,4 +1,5 @@
 import path from "node:path";
+import { realpathSync } from "node:fs";
 import {
   LocalShellBackend,
   type EditResult,
@@ -86,6 +87,12 @@ const allowedIgnoredShellCommands = [
  * untrusted repository content, so path checks canonicalize before matching.
  */
 export class OpenWikiLocalShellBackend extends LocalShellBackend {
+  /** Root used by the local compatibility path resolver. */
+  private readonly backendRoot: string;
+
+  /** Whether incoming paths are virtual absolute paths below backendRoot. */
+  private readonly backendVirtualMode: boolean;
+
   /**
    * Whether writes are confined to the `openwiki/` docs tree (repository mode).
    */
@@ -103,9 +110,49 @@ export class OpenWikiLocalShellBackend extends LocalShellBackend {
 
   constructor(options: OpenWikiBackendOptions) {
     super(options);
+    this.backendRoot = path.resolve(options.rootDir ?? process.cwd());
+    this.backendVirtualMode = options.virtualMode ?? false;
+    // deepagents currently declares resolvePath private, so TypeScript cannot
+    // override it even though every backend operation dispatches through the
+    // runtime method. Install the compatibility resolver on this instance so
+    // published OpenWiki builds do not depend solely on a workspace pnpm patch.
+    Object.defineProperty(this, "resolvePath", {
+      configurable: false,
+      value: (filePath: string) => this.resolveBackendPath(filePath),
+    });
     this.docsOnly = options.docsOnly === true;
     this.openWikiIgnore = options.openWikiIgnore ?? new OpenWikiIgnore([]);
     this.outputMode = options.outputMode ?? "repository";
+  }
+
+  /** Resolve paths by segments, preserving legal consecutive dots. */
+  private resolveBackendPath(filePath: string): string {
+    if (!this.backendVirtualMode) {
+      return path.isAbsolute(filePath)
+        ? filePath
+        : path.resolve(this.backendRoot, filePath);
+    }
+
+    const virtualPath = (
+      filePath.startsWith("/") ? filePath : `/${filePath}`
+    ).replaceAll("\\", "/");
+    if (filePath.startsWith("~") || containsTraversal(virtualPath)) {
+      throw new Error("Path traversal not allowed");
+    }
+    const resolved = path.resolve(this.backendRoot, virtualPath.slice(1));
+    const canonicalRoot = resolvePotentialRealPath(this.backendRoot);
+    const canonicalResolved = resolvePotentialRealPath(resolved);
+    const fromRoot = path.relative(canonicalRoot, canonicalResolved);
+    if (
+      fromRoot === ".." ||
+      fromRoot.startsWith(`..${path.sep}`) ||
+      path.isAbsolute(fromRoot)
+    ) {
+      throw new Error(
+        `Path: ${canonicalResolved} outside root directory: ${canonicalRoot}`,
+      );
+    }
+    return resolved;
   }
 
   /**
@@ -381,6 +428,37 @@ export class OpenWikiLocalShellBackend extends LocalShellBackend {
       this.openWikiIgnore.ignores(filePath) ||
       this.getDocsOnlyWriteError(filePath) !== null
     );
+  }
+}
+
+function containsTraversal(virtualPath: string): boolean {
+  let candidate = virtualPath;
+  for (let pass = 0; pass < 3; pass += 1) {
+    if (candidate.split("/").some((segment) => segment === "..")) return true;
+    try {
+      const decoded = decodeURIComponent(candidate).replaceAll("\\", "/");
+      if (decoded === candidate) return false;
+      candidate = decoded;
+    } catch {
+      return false;
+    }
+  }
+  return candidate.split("/").some((segment) => segment === "..");
+}
+
+function resolvePotentialRealPath(filePath: string): string {
+  let existing = path.resolve(filePath);
+  const missing: string[] = [];
+  while (true) {
+    try {
+      return path.resolve(realpathSync(existing), ...missing.reverse());
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      const parent = path.dirname(existing);
+      if (parent === existing) throw error;
+      missing.push(path.basename(existing));
+      existing = parent;
+    }
   }
 }
 

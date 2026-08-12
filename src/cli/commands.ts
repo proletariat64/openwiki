@@ -7,6 +7,7 @@ import {
   parseIngestionTarget,
   type IngestionTarget,
 } from "../ingestion/ingestion.js";
+import type { LocalMarkdownRunIntent } from "../local-markdown/compiler.js";
 
 export type HelpRow = {
   label: string;
@@ -50,8 +51,10 @@ export type CliCommand =
       open: boolean;
     }
   | {
+      adoptLegacy: boolean;
       kind: "ingest";
       exitCode: 0;
+      localMarkdownIntent: LocalMarkdownRunIntent;
       modelId: string | null;
       print: boolean;
       scheduledOnly: boolean;
@@ -281,10 +284,13 @@ export function parseCommand(argv: string[]): CliCommand {
         kind: "error",
         exitCode: 1,
         message:
-          "Usage: openwiki ingest <source|source-instance|all> [--scheduled] [--print] [--modelId <id>]",
+          "Usage: openwiki ingest <source|source-instance|all> [--scheduled] [--print] [--modelId <id>] [--rebuild|--replan|--retry-failed] [--adopt-legacy]",
       };
     }
 
+    let adoptLegacy = false;
+    let localMarkdownIntent: LocalMarkdownRunIntent = "update";
+    let sawLocalMarkdownIntent = false;
     let modelId: string | null = null;
     let print = false;
     let scheduledOnly = false;
@@ -299,6 +305,33 @@ export function parseCommand(argv: string[]): CliCommand {
 
       if (arg === "--scheduled") {
         scheduledOnly = true;
+        continue;
+      }
+
+      if (arg === "--adopt-legacy") {
+        adoptLegacy = true;
+        continue;
+      }
+
+      const batchIntent =
+        arg === "--rebuild"
+          ? "rebuild"
+          : arg === "--replan"
+            ? "replan"
+            : arg === "--retry-failed"
+              ? "retry-failed"
+              : undefined;
+      if (batchIntent !== undefined) {
+        if (sawLocalMarkdownIntent) {
+          return {
+            kind: "error",
+            exitCode: 1,
+            message:
+              "--rebuild, --replan, and --retry-failed cannot be combined.",
+          };
+        }
+        localMarkdownIntent = batchIntent;
+        sawLocalMarkdownIntent = true;
         continue;
       }
 
@@ -349,8 +382,10 @@ export function parseCommand(argv: string[]): CliCommand {
     }
 
     return {
+      adoptLegacy,
       kind: "ingest",
       exitCode: 0,
+      localMarkdownIntent,
       modelId,
       print,
       scheduledOnly,
@@ -745,7 +780,7 @@ export const helpContent: HelpContent = {
     "openwiki auth <provider>",
     "openwiki auth configure <provider> [--force]",
     "openwiki auth tools <provider>",
-    "openwiki ingest <source|source-instance|all> [--scheduled] [--print] [--modelId <id>]",
+    "openwiki ingest <source|source-instance|all> [--scheduled] [--print] [--modelId <id>] [--rebuild|--replan|--retry-failed] [--adopt-legacy]",
     "openwiki cron list",
     "openwiki cron pause all",
     "openwiki cron resume all",
@@ -856,6 +891,16 @@ export const helpContent: HelpContent = {
       label: "--scheduled",
       description:
         "For ingest only: run scheduled-only ingestion for scheduler-managed runs.",
+    },
+    {
+      label: "--rebuild | --replan | --retry-failed",
+      description:
+        "For local Markdown ingest: rebuild all work, safely re-plan pending work, or retry failed work.",
+    },
+    {
+      label: "--adopt-legacy",
+      description:
+        "For local Markdown ingest: request legacy migration preflight; live directories are left unchanged for offline migration.",
     },
     {
       label: "--telemetry-file <path>",

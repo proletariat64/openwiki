@@ -1,0 +1,24 @@
+diff --git a/dist/src-BMXphRFQ.cjs b/dist/src-BMXphRFQ.cjs
+--- a/dist/src-BMXphRFQ.cjs
++++ b/dist/src-BMXphRFQ.cjs
+@@ -581,5 +581,5 @@
+-			const vpath = key.startsWith("/") ? key : "/" + key;
+-			if (vpath.includes("..") || vpath.startsWith("~")) throw new Error("Path traversal not allowed");
++			const vpath = (key.startsWith("/") ? key : "/" + key).replaceAll("\\", "/");
++			if (vpath.split("/").includes("..") || key.startsWith("~")) throw new Error("Path traversal not allowed");
+ 			const full = node_path.default.resolve(this.cwd, vpath.substring(1));
+ 			const relative = node_path.default.relative(this.cwd, full);
+-			if (relative.startsWith("..") || node_path.default.isAbsolute(relative)) throw new Error(`Path: ${full} outside root directory: ${this.cwd}`);
++			if (relative === ".." || relative.startsWith(`..${node_path.default.sep}`) || node_path.default.isAbsolute(relative)) throw new Error(`Path: ${full} outside root directory: ${this.cwd}`);
+diff --git a/dist/src-BMn6YVTo.js b/dist/src-BMn6YVTo.js
+--- a/dist/src-BMn6YVTo.js
++++ b/dist/src-BMn6YVTo.js
+@@ -573,5 +573,5 @@
+-			const vpath = key.startsWith("/") ? key : "/" + key;
+-			if (vpath.includes("..") || vpath.startsWith("~")) throw new Error("Path traversal not allowed");
++			const vpath = (key.startsWith("/") ? key : "/" + key).replaceAll("\\", "/");
++			if (vpath.split("/").includes("..") || key.startsWith("~")) throw new Error("Path traversal not allowed");
+ 			const full = path.resolve(this.cwd, vpath.substring(1));
+ 			const relative = path.relative(this.cwd, full);
+-			if (relative.startsWith("..") || path.isAbsolute(relative)) throw new Error(`Path: ${full} outside root directory: ${this.cwd}`);
++			if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw new Error(`Path: ${full} outside root directory: ${this.cwd}`);

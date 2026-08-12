@@ -521,12 +521,16 @@ export function Prompt({
   }
 
   if (step === "source-path") {
+    const isLocalMarkdown = selectedSource.id === "local-markdown";
     return (
       <Box flexDirection="column">
-        <Text>Choose the local Git repository directory.</Text>
+        <Text>
+          Choose the local{" "}
+          {isLocalMarkdown ? "Markdown source" : "Git repository"} directory.
+        </Text>
         <Text color="gray">
           Default is the directory where you started OpenWiki. Edit it to use a
-          different checkout.
+          different {isLocalMarkdown ? "source" : "checkout"}.
         </Text>
         <BorderedInput
           maxDisplayWidth={inputDisplayWidth}

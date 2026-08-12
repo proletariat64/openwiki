@@ -30,6 +30,8 @@ vi.mock("@langchain/openai", () => ({
       chatOpenAIArgs.push(options);
     }
   },
+  ChatOpenAICompletions: class {},
+  convertCompletionsDeltaToBaseMessageChunk: vi.fn(),
 }));
 
 // Imported after vi.mock so the mocked constructors are in effect.

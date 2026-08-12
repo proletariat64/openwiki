@@ -18,7 +18,7 @@ import { inStage } from "../telemetry/index.js";
 import type { OpenWikiOutputMode } from "./types.js";
 import { validateWikiInternalLinks } from "./wiki-link-validator.js";
 
-const OKF_RESERVED_FILES = new Set(["index.md", "log.md"]);
+const OKF_RESERVED_FILES = new Set(["_plan.md", "index.md", "log.md"]);
 const WRITE_TOOLS = new Set(["write_file", "edit_file"]);
 
 /**
@@ -31,6 +31,7 @@ export function createOpenWikiIndexMiddleware(
   outputMode: OpenWikiOutputMode,
   labels: IndexLabels = ENGLISH_INDEX_LABELS,
   conceptType: string = ENGLISH_CONCEPT_TYPE,
+  onModelMutation?: (path: string) => void,
 ) {
   return createMiddleware({
     name: "OpenWikiIndexMiddleware",
@@ -58,13 +59,19 @@ export function createOpenWikiIndexMiddleware(
     //     become `tool_error`.
     // Do not turn this into a catch that rethrows: that would make every recoverable
     // tool error fatal and record otherwise-successful runs as failures.
-    wrapToolCall: async (request, handler) =>
-      addFrontmatterWarning(
-        await handler(request),
+    wrapToolCall: async (request, handler) => {
+      const result = await handler(request);
+      const mutationPath = findWikiMutationPath(result, outputMode);
+      if (mutationPath !== undefined) {
+        onModelMutation?.(mutationPath);
+      }
+      return addFrontmatterWarning(
+        result,
         backend,
         outputMode,
         request.toolCall.name,
-      ),
+      );
+    },
     afterAgent: async () => {
       await inStage(
         "finalize",
@@ -134,6 +141,18 @@ function getToolMessages(result: unknown): ToolMessage[] {
         ToolMessage.isInstance(message),
       )
     : [];
+}
+
+function findWikiMutationPath(
+  result: unknown,
+  outputMode: OpenWikiOutputMode,
+): string | undefined {
+  return getToolMessages(result)
+    .map((message) => message.metadata?.[MUTATION_PATH_METADATA_KEY])
+    .find(
+      (path): path is string =>
+        typeof path === "string" && isWikiMarkdownPath(path, outputMode),
+    );
 }
 
 /**

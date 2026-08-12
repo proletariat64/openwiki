@@ -6,7 +6,7 @@ import {
   ensureOpenWikiHome,
   openWikiHomeDir,
 } from "../config/openwiki-home.js";
-import type { ConnectorId } from "../connectors/types.js";
+import { CONNECTOR_IDS, type ConnectorId } from "../connectors/types.js";
 
 export const openWikiOnboardingPath = path.join(
   openWikiHomeDir,
@@ -457,15 +457,7 @@ function normalizePowerManagementConfig(
 }
 
 function isKnownConnectorId(value: string): value is ConnectorId {
-  return (
-    value === "git-repo" ||
-    value === "google" ||
-    value === "hackernews" ||
-    value === "notion" ||
-    value === "slack" ||
-    value === "web-search" ||
-    value === "x"
-  );
+  return (CONNECTOR_IDS as readonly string[]).includes(value);
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

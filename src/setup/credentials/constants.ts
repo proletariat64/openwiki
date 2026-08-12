@@ -29,6 +29,7 @@ export const ONBOARDING_TEMPLATES = [
     name: "Personal",
     sourceIds: [
       "git-repo",
+      "local-markdown",
       "google",
       "notion",
       "web-search",
@@ -36,6 +37,7 @@ export const ONBOARDING_TEMPLATES = [
       "x",
     ],
     suggestedSources: [
+      "Local Markdown directory",
       "Gmail",
       "Notion",
       "Web Search (Tavily)",
@@ -98,6 +100,20 @@ export const SOURCE_OPTIONS = [
       "Choose the local repository directory OpenWiki should read.",
       "The default is the current working directory, and you can replace it with another path.",
       "You can add more repositories later in the connector config file.",
+    ],
+    secretInputs: [],
+  },
+  {
+    displayName: "Local Markdown directory",
+    examples: [
+      "Compile my notes into a navigable personal wiki.",
+      "Preserve all source evidence while synthesizing durable topics.",
+    ],
+    id: "local-markdown",
+    instructions: [
+      "Choose the local directory containing Markdown files.",
+      "OpenWiki snapshots the source and never edits the original files.",
+      "Large directories compile in bounded resumable batches.",
     ],
     secretInputs: [],
   },

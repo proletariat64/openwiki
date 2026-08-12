@@ -48,14 +48,27 @@ vi.mock("../../src/connectors/registry.ts", async (importActual) => {
 });
 
 vi.mock("../../src/agent/index.ts", () => ({
+  createConfiguredOpenWikiModel: vi.fn(),
   createOpenWikiThreadId: vi.fn(() => "thread-test"),
   runOpenWikiAgent: vi.fn(),
+}));
+
+vi.mock("../../src/local-markdown/compiler.ts", () => ({
+  compileLocalMarkdown: vi.fn(),
+}));
+
+vi.mock("../../src/local-markdown/model-adapter.ts", () => ({
+  createLocalMarkdownModelAdapter: vi.fn(() => ({ identity: {} })),
 }));
 
 import { readOpenWikiOnboardingConfig } from "../../src/setup/onboarding.ts";
 import { createConnectorRegistry } from "../../src/connectors/registry.ts";
 import { getConnectorConfigPath } from "../../src/config/openwiki-home.ts";
-import { runOpenWikiAgent } from "../../src/agent/index.ts";
+import {
+  createConfiguredOpenWikiModel,
+  runOpenWikiAgent,
+} from "../../src/agent/index.ts";
+import { compileLocalMarkdown } from "../../src/local-markdown/compiler.ts";
 import { runOpenWikiIngestion } from "../../src/ingestion/ingestion.ts";
 
 /** Build a fake connector whose ingest is fully controllable. */
@@ -141,6 +154,35 @@ function textEvents(events: OpenWikiRunEvent[]): string {
 }
 
 beforeEach(() => {
+  vi.mocked(createConfiguredOpenWikiModel).mockResolvedValue({
+    model: {} as never,
+    modelId: "test-model",
+    provider: "openai",
+  });
+  vi.mocked(compileLocalMarkdown).mockResolvedValue({
+    counts: {
+      contributedDocuments: 2,
+      contributedChunks: 2,
+      failedDocuments: 0,
+      failedChunks: 0,
+      mapCalls: 1,
+      noContentDocuments: 0,
+      noContentChunks: 0,
+      plannedChunks: 2,
+      reduceCalls: 1,
+      reusedDocuments: 0,
+      reusedChunks: 0,
+      sourceDocuments: 2,
+      terminalDocuments: 2,
+      terminalChunks: 2,
+    },
+    errors: [],
+    integrity: { changedPaths: [], verified: true },
+    publishedPaths: ["sources/local-docs/index.md"],
+    runId: "compile-1",
+    snapshotId: "snapshot-1",
+    status: "complete",
+  });
   vi.mocked(runOpenWikiAgent).mockResolvedValue(
     {} as Awaited<ReturnType<typeof runOpenWikiAgent>>,
   );
@@ -151,6 +193,73 @@ afterEach(() => {
 });
 
 describe("runOpenWikiIngestion", () => {
+  test("routes local Markdown through the resumable compiler instead of one agent run", async () => {
+    const connector = makeConnector("local-markdown");
+    const source = makeSourceInstance({
+      connectorConfig: { path: "/home/user/docs/knowledge-base" },
+      connectorId: "local-markdown",
+      id: "local-docs",
+    });
+    primeRun(makeConfig([source]), {
+      ["local-markdown" as ConnectorId]: connector,
+    });
+
+    const controller = new AbortController();
+    const result = await runOpenWikiIngestion(undefined, {
+      signal: controller.signal,
+      target: "local-markdown",
+    });
+
+    expect(result.results[0]?.status).toBe("compiled");
+    expect(compileLocalMarkdown).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourceId: "local-docs",
+        sourceRoot: "/home/user/docs/knowledge-base",
+        signal: controller.signal,
+      }),
+    );
+    expect(connector.ingest).not.toHaveBeenCalled();
+    expect(runOpenWikiAgent).not.toHaveBeenCalled();
+  });
+
+  test("prints structured Local Markdown failure diagnostics", async () => {
+    const connector = makeConnector("local-markdown");
+    const source = makeSourceInstance({
+      connectorConfig: { path: "/home/user/docs/knowledge-base" },
+      connectorId: "local-markdown",
+      id: "local-docs",
+    });
+    primeRun(makeConfig([source]), {
+      ["local-markdown" as ConnectorId]: connector,
+    });
+    const currentImplementation = vi
+      .mocked(compileLocalMarkdown)
+      .getMockImplementation();
+    const completeReport = await currentImplementation!(undefined as never);
+    vi.mocked(compileLocalMarkdown).mockResolvedValueOnce({
+      ...completeReport,
+      errors: [
+        {
+          errorClass: "provider_server",
+          message: "provider returned 500",
+          phase: "reduction",
+        },
+      ],
+      status: "failed",
+    });
+    const events: OpenWikiRunEvent[] = [];
+
+    const result = await runOpenWikiIngestion(undefined, {
+      onEvent: (event) => events.push(event),
+      target: "local-markdown",
+    });
+
+    expect(result.results[0]?.status).toBe("error");
+    expect(textEvents(events)).toContain(
+      "Local Markdown reduction/provider_server: provider returned 500",
+    );
+  });
+
   test("runs a single deterministic source and composes the pull-aware message", async () => {
     // A deterministic connector is pulled first, and the composed agent message
     // must carry the pull result, the raw file paths, and the synthesis policy

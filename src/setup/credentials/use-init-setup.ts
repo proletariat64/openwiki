@@ -1786,15 +1786,18 @@ export function useInitSetup({
     }
 
     if (step === "source-path") {
-      const repoPath = normalizeLocalPath(input);
+      const sourcePath = normalizeLocalPath(input);
 
-      if (repoPath.length === 0) {
-        setError("Enter a local repository directory.");
+      if (sourcePath.length === 0) {
+        setError("Enter a local source directory.");
         return;
       }
 
       try {
-        const connectorConfig = await configureLocalGitRepo(repoPath);
+        const connectorConfig =
+          selectedSource.id === "local-markdown"
+            ? await configureLocalMarkdownSource(sourcePath)
+            : await configureLocalGitRepo(sourcePath);
         setSourceState((state) => ({ ...state, connectorConfig }));
         setInput("");
         setStep("source-description");
@@ -2267,8 +2270,12 @@ export function useInitSetup({
     }
 
     try {
-      if (source.id === "git-repo") {
-        setInput(getDefaultLocalGitRepoPath());
+      if (source.id === "git-repo" || source.id === "local-markdown") {
+        setInput(
+          source.id === "git-repo"
+            ? getDefaultLocalGitRepoPath()
+            : process.cwd(),
+        );
         setStep("source-path");
         return;
       } else if (source.id === "web-search" || source.id === "hackernews") {
@@ -2378,6 +2385,18 @@ export function useInitSetup({
       },
     );
     return connectorConfig;
+  }
+
+  async function configureLocalMarkdownSource(
+    sourcePathInput: string,
+  ): Promise<Record<string, unknown>> {
+    const sourcePath = normalizeLocalPath(sourcePathInput);
+    const { stat } = await import("node:fs/promises");
+    const sourceStat = await stat(sourcePath);
+    if (!sourceStat.isDirectory()) {
+      throw new Error(`${sourcePath} is not a directory.`);
+    }
+    return { path: sourcePath };
   }
 
   async function saveModeSchedule(cronExpression: string) {

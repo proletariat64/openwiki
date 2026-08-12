@@ -2,22 +2,18 @@ import { createGitRepoConnector } from "./sources/git-repo.js";
 import { createGmailConnector } from "./sources/gmail.js";
 import { createHackerNewsConnector } from "./sources/hackernews.js";
 import { createLangSmithConnector } from "./sources/langsmith/index.js";
+import { createLocalMarkdownConnector } from "./sources/local-markdown.js";
 import { createMcpConnector } from "./sources/mcp.js";
 import { createSlackConnector } from "./sources/slack.js";
 import { createWebSearchConnector } from "./sources/web-search.js";
 import { createXConnector } from "./sources/x.js";
-import type { ConnectorId, ConnectorRuntime } from "./types.js";
+import {
+  CONNECTOR_IDS,
+  type ConnectorId,
+  type ConnectorRuntime,
+} from "./types.js";
 
-export const CONNECTOR_IDS = [
-  "git-repo",
-  "notion",
-  "x",
-  "google",
-  "web-search",
-  "hackernews",
-  "langsmith",
-  "slack",
-] as const satisfies readonly ConnectorId[];
+export { CONNECTOR_IDS };
 
 export function createConnectorRegistry(): Record<
   ConnectorId,
@@ -28,6 +24,7 @@ export function createConnectorRegistry(): Record<
     google: createGmailConnector(),
     hackernews: createHackerNewsConnector(),
     langsmith: createLangSmithConnector(),
+    "local-markdown": createLocalMarkdownConnector(),
     notion: createMcpConnector({
       description:
         "Notion connector backed by the hosted Notion MCP server or another configured read-only MCP server.",

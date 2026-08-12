@@ -93,7 +93,7 @@ openwiki visualize openwiki --port 4400 --no-open
 
 ## Connect your sources
 
-In `personal` mode, OpenWiki ingests knowledge from the tools you already use, synthesizing them into your local wiki. First-run onboarding offers setup for **local git repositories, Notion, Gmail, X/Twitter, Web Search, and Hacker News**.
+In `personal` mode, OpenWiki ingests knowledge from the tools you already use, synthesizing them into your local wiki. First-run onboarding offers setup for **local Markdown directories, local git repositories, Notion, Gmail, X/Twitter, Web Search, and Hacker News**.
 
 During an ingestion run, deterministic connector tools write raw data and manifests under `~/.openwiki/connectors/<connector>/raw/`, then source-specific agent runs synthesize the wiki under `~/.openwiki/wiki/`. You can configure the same connector more than once (for example one Web Search source for AI research and another for NBA news); OpenWiki stores them as separate instances like `web-search-1` and `web-search-2`.
 
@@ -102,6 +102,19 @@ openwiki auth notion        # run a local browser OAuth flow for a provider
 openwiki ingest all         # run every configured source
 openwiki ingest web-search  # run one connector's sources
 ```
+
+Local Markdown directories use a bounded, resumable compiler instead of one
+unbounded agent run. OpenWiki snapshots the source without modifying it, records
+one terminal receipt per planned chunk, and publishes only after complete
+reconciliation and staging validation. Unchanged updates make zero model calls.
+An ordinary update resumes the persisted plan and leaves permanent failures
+visible. Use `--retry-failed` to requeue only failed receipts, `--replan` to
+regroup pending chunks under new shard limits without changing completed chunk
+identities, or `--rebuild` to discard compatible receipts and compile all work
+again. Ctrl-C/SIGTERM stops after the active shard settles. `--adopt-legacy` is
+an explicit migration request for an existing unmanaged source namespace. The
+compiler never moves a live directory non-atomically: it leaves that directory
+unchanged and reports that an offline migration is required.
 
 <details>
 <summary><b>Connector details and OAuth</b></summary>

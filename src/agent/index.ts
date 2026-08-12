@@ -7,7 +7,6 @@ import { ChatAnthropic } from "@langchain/anthropic";
 import { ChatBedrockConverse } from "@langchain/aws";
 import { ChatGoogle } from "@langchain/google/node";
 import { SqliteSaver } from "@langchain/langgraph-checkpoint-sqlite";
-import { ChatOpenAI } from "@langchain/openai";
 import { ChatOpenRouter } from "@langchain/openrouter";
 import type { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import type { Event as ProtocolEvent } from "@langchain/protocol";
@@ -138,6 +137,8 @@ import { clearActiveRun, registerActiveRun } from "./crash-guard.js";
 import { inStage, inStageSync, tagErrorStage } from "../telemetry/index.js";
 import type { RunTelemetryContext } from "../telemetry/index.js";
 import { OpenWikiIgnore } from "./openwiki-ignore.js";
+import { RunCompletionTracker } from "./run-completion.js";
+import { createOpenWikiChatOpenAI } from "./openai-role-fallback.js";
 
 export async function runOpenWikiAgent(
   command: OpenWikiCommand,
@@ -290,6 +291,26 @@ async function resolveRunConfig(
   }
 }
 
+/** Resolves credentials/config and constructs the configured chat model. */
+export async function createConfiguredOpenWikiModel(
+  options: Pick<OpenWikiRunOptions, "debug" | "modelId" | "onEvent"> = {},
+): Promise<{
+  model: BaseChatModel;
+  modelId: string;
+  provider: OpenWikiProvider;
+}> {
+  const config = await resolveRunConfig(options, () => undefined);
+  return {
+    model: createModel(
+      config.provider,
+      config.modelId,
+      config.providerRetryAttempts,
+    ),
+    modelId: config.modelId,
+    provider: config.provider,
+  };
+}
+
 export type OpenWikiAgentOptions = {
   command: OpenWikiCommand;
   cwd: string;
@@ -332,6 +353,7 @@ export async function createOpenWikiAgent(
 type OpenWikiAgentGraphOptions = OpenWikiAgentOptions & {
   checkpointer: SqliteSaver;
   context: RunContext;
+  onModelMutation?: (path: string) => void;
   openWikiIgnore: OpenWikiIgnore;
 };
 
@@ -407,6 +429,7 @@ function createOpenWikiAgentGraph(
               options.outputMode,
               indexLabels,
               conceptType,
+              options.onModelMutation,
             ),
           ],
     skills: ["/skills/"],
@@ -456,6 +479,7 @@ async function runOpenWikiAgentCore(
   );
   emitDebug(options, `model.provider=${provider}`);
   emitDebug(options, "model=initialized");
+  const completionTracker = new RunCompletionTracker();
   const threadId = options.threadId ?? createThreadId(cwd, createRunThreadId());
   emitDebug(options, `thread=${threadId}`);
   const checkpointTarget = resolveCheckpointTarget(command);
@@ -483,6 +507,7 @@ async function runOpenWikiAgentCore(
         checkpointer,
         context,
         openWikiIgnore,
+        onModelMutation: (path) => completionTracker.markModelMutation(path),
       }),
     { errorClass: "build_error", errorDetail: "agent" },
   );
@@ -531,6 +556,7 @@ async function runOpenWikiAgentCore(
   try {
     for await (const chunk of stream) {
       const event = parseAgentStreamChunk(chunk);
+      completionTracker.observe(chunk, event);
 
       if (event) {
         options.onEvent?.(event);
@@ -546,6 +572,13 @@ async function runOpenWikiAgentCore(
       }
     }
     emitDebug(options, "stream=completed");
+    if (command !== "chat") {
+      const completion = completionTracker.result();
+      if (!completion.complete) {
+        emitDebug(options, `stream=incomplete reason=${completion.reason}`);
+        throw new Error(`OpenWiki run incomplete: ${completion.reason}`);
+      }
+    }
   } catch (error) {
     tagErrorStage(error, "run");
 
@@ -1079,7 +1112,7 @@ export function createModel(
     // - useResponsesApi routes to POST {baseURL}/responses
     // - zdrEnabled forces `store: false`, which the Codex backend requires
     // - defaultHeaders carry the account id / originator / beta header
-    return new ChatOpenAI({
+    return createOpenWikiChatOpenAI({
       apiKey: tokens.access,
       model: modelId,
       useResponsesApi: true,
@@ -1125,7 +1158,7 @@ export function createModel(
 
   const baseURL = resolveProviderBaseUrl(provider);
 
-  return new ChatOpenAI({
+  return createOpenWikiChatOpenAI({
     apiKey: getProviderApiKey(provider),
     configuration: baseURL
       ? {
@@ -1238,7 +1271,7 @@ function createGeminiEnterpriseModel(
       // reached over Vertex's OpenAI-compatible endpoint. The bearer token is
       // injected per request by a fetch wrapper (see createVertexAuthFetch);
       // `apiKey` is a placeholder because that header is overwritten.
-      return new ChatOpenAI({
+      return createOpenWikiChatOpenAI({
         apiKey: VERTEX_ADC_PLACEHOLDER_KEY,
         configuration: {
           baseURL: vertexOpenAIBaseUrl(projectId, location),

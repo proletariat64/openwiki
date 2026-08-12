@@ -1,15 +1,19 @@
-export type ConnectorId =
-  | "git-repo"
-  | "google"
-  | "hackernews"
-  | "langsmith"
-  | "notion"
-  | "slack"
-  | "web-search"
-  | "x";
+export const CONNECTOR_IDS = [
+  "git-repo",
+  "notion",
+  "x",
+  "google",
+  "web-search",
+  "hackernews",
+  "langsmith",
+  "local-markdown",
+  "slack",
+] as const;
+
+export type ConnectorId = (typeof CONNECTOR_IDS)[number];
 
 export type ConnectorBackend =
-  "direct-api" | "local-git" | "mcp-http" | "mcp-stdio";
+  "direct-api" | "local-files" | "local-git" | "mcp-http" | "mcp-stdio";
 
 export type ConnectorDefinition = {
   backend: ConnectorBackend;

@@ -9,6 +9,14 @@ overrides:
   js-yaml@4: ^4.3.1
   undici: ^7.29.0
 
+patchedDependencies:
+  '@langchain/openai@1.5.5':
+    hash: 126709bc9db4cf4abf582fe1355bbe87a12ee1a69bb6ec96bbb34c0cfcb99ee4
+    path: .pnpm-patches/@langchain__openai@1.5.5.patch
+  deepagents@1.12.0:
+    hash: f74ac13fe0f70e394319773ef8f619b387e71fbd83b4983f7cb517ebfdea291b
+    path: .pnpm-patches/deepagents@1.12.0.patch
+
 importers:
 
   .:
@@ -36,7 +44,7 @@ importers:
         version: 1.0.3(@langchain/core@1.2.4(openai@6.45.0(@aws-sdk/credential-provider-node@3.972.63)(@smithy/signature-v4@5.6.2)(ws@8.21.0)(zod@4.4.3))(ws@8.21.0))(@langchain/langgraph-checkpoint@1.1.3(@langchain/core@1.2.4(openai@6.45.0(@aws-sdk/credential-provider-node@3.972.63)(@smithy/signature-v4@5.6.2)(ws@8.21.0)(zod@4.4.3))(ws@8.21.0)))
       '@langchain/openai':
         specifier: ^1.5.5
-        version: 1.5.5(@aws-sdk/credential-provider-node@3.972.63)(@langchain/core@1.2.4(openai@6.45.0(@aws-sdk/credential-provider-node@3.972.63)(@smithy/signature-v4@5.6.2)(ws@8.21.0)(zod@4.4.3))(ws@8.21.0))(@smithy/signature-v4@5.6.2)(ws@8.21.0)
+        version: 1.5.5(patch_hash=126709bc9db4cf4abf582fe1355bbe87a12ee1a69bb6ec96bbb34c0cfcb99ee4)(@aws-sdk/credential-provider-node@3.972.63)(@langchain/core@1.2.4(openai@6.45.0(@aws-sdk/credential-provider-node@3.972.63)(@smithy/signature-v4@5.6.2)(ws@8.21.0)(zod@4.4.3))(ws@8.21.0))(@smithy/signature-v4@5.6.2)(ws@8.21.0)
       '@langchain/openrouter':
         specifier: ^0.4.3
         version: 0.4.3(@aws-sdk/credential-provider-node@3.972.63)(@langchain/core@1.2.4(openai@6.45.0(@aws-sdk/credential-provider-node@3.972.63)(@smithy/signature-v4@5.6.2)(ws@8.21.0)(zod@4.4.3))(ws@8.21.0))(@smithy/signature-v4@5.6.2)(ws@8.21.0)(zod@4.4.3)
@@ -46,6 +54,9 @@ importers:
       '@langchain/tavily':
         specifier: 1.2.0
         version: 1.2.0(@langchain/core@1.2.4(openai@6.45.0(@aws-sdk/credential-provider-node@3.972.63)(@smithy/signature-v4@5.6.2)(ws@8.21.0)(zod@4.4.3))(ws@8.21.0))
+      better-sqlite3:
+        specifier: 12.11.1
+        version: 12.11.1
       ci-info:
         specifier: ^4.4.0
         version: 4.4.0
@@ -57,7 +68,7 @@ importers:
         version: 3.24.0
       deepagents:
         specifier: 1.12.0
-        version: 1.12.0(36530d928ffe7026ae43c7a393ecd4c9)
+        version: 1.12.0(patch_hash=f74ac13fe0f70e394319773ef8f619b387e71fbd83b4983f7cb517ebfdea291b)(36530d928ffe7026ae43c7a393ecd4c9)
       google-auth-library:
         specifier: ^10.9.0
         version: 10.9.0
@@ -3561,7 +3572,7 @@ snapshots:
       - '@smithy/signature-v4'
       - ws
 
-  '@langchain/openai@1.5.5(@aws-sdk/credential-provider-node@3.972.63)(@langchain/core@1.2.4(openai@6.45.0(@aws-sdk/credential-provider-node@3.972.63)(@smithy/signature-v4@5.6.2)(ws@8.21.0)(zod@4.4.3))(ws@8.21.0))(@smithy/signature-v4@5.6.2)(ws@8.21.0)':
+  '@langchain/openai@1.5.5(patch_hash=126709bc9db4cf4abf582fe1355bbe87a12ee1a69bb6ec96bbb34c0cfcb99ee4)(@aws-sdk/credential-provider-node@3.972.63)(@langchain/core@1.2.4(openai@6.45.0(@aws-sdk/credential-provider-node@3.972.63)(@smithy/signature-v4@5.6.2)(ws@8.21.0)(zod@4.4.3))(ws@8.21.0))(@smithy/signature-v4@5.6.2)(ws@8.21.0)':
     dependencies:
       '@langchain/core': 1.2.4(openai@6.45.0(@aws-sdk/credential-provider-node@3.972.63)(@smithy/signature-v4@5.6.2)(ws@8.21.0)(zod@4.4.3))(ws@8.21.0)
       js-tiktoken: 1.0.21
@@ -4407,7 +4418,7 @@ snapshots:
 
   deep-is@0.1.4: {}
 
-  deepagents@1.12.0(36530d928ffe7026ae43c7a393ecd4c9):
+  deepagents@1.12.0(patch_hash=f74ac13fe0f70e394319773ef8f619b387e71fbd83b4983f7cb517ebfdea291b)(36530d928ffe7026ae43c7a393ecd4c9):
     dependencies:
       '@langchain/core': 1.2.4(openai@6.45.0(@aws-sdk/credential-provider-node@3.972.63)(@smithy/signature-v4@5.6.2)(ws@8.21.0)(zod@4.4.3))(ws@8.21.0)
       '@langchain/langgraph': 1.4.7(@langchain/core@1.2.4(openai@6.45.0(@aws-sdk/credential-provider-node@3.972.63)(@smithy/signature-v4@5.6.2)(ws@8.21.0)(zod@4.4.3))(ws@8.21.0))(react@18.3.1)(zod@4.4.3)

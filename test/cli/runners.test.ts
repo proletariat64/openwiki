@@ -284,8 +284,17 @@ describe("runCronCommand", () => {
 
 describe("runIngestCommand", () => {
   test("streams text events, prints a summary, and exits 0", async () => {
+    const sigintListenersBefore = process.listenerCount("SIGINT");
+    let observedSignal: AbortSignal | undefined;
     vi.mocked(runOpenWikiIngestion).mockImplementation(
-      (_cwd: string, options: { onEvent?: (event: unknown) => void }) => {
+      (
+        _cwd: string,
+        options: {
+          onEvent?: (event: unknown) => void;
+          signal?: AbortSignal;
+        },
+      ) => {
+        observedSignal = options.signal;
         options.onEvent?.({ type: "text", source: "agent", text: "hi" });
         return Promise.resolve({
           results: [
@@ -308,6 +317,8 @@ describe("runIngestCommand", () => {
     expect(output).toContain("hi");
     expect(output).toContain("Ingestion summary");
     expect(output).toContain("HackerNews: success; 1 raw file(s)");
+    expect(observedSignal).toBeInstanceOf(AbortSignal);
+    expect(process.listenerCount("SIGINT")).toBe(sigintListenersBefore);
     expect(process.exitCode).toBe(0);
   });
 

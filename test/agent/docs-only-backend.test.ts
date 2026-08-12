@@ -1,4 +1,4 @@
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, test } from "vitest";
@@ -83,6 +83,53 @@ describe("OpenWikiLocalShellBackend", () => {
     await expect(
       readFile(path.join(rootDir, "quickstart.md"), "utf8"),
     ).resolves.toBe("updated");
+  });
+
+  test("allows ordinary filenames containing consecutive dots", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "openwiki-backend-"));
+    const backend = new OpenWikiLocalShellBackend({
+      docsOnly: true,
+      rootDir,
+      virtualMode: true,
+    });
+
+    const result = await backend.write(
+      "/openwiki/notes...final.md",
+      "valid evidence",
+    );
+
+    expect(result).toEqual(
+      expect.objectContaining({ path: "/openwiki/notes...final.md" }),
+    );
+    await expect(
+      readFile(path.join(rootDir, "openwiki/notes...final.md"), "utf8"),
+    ).resolves.toBe("valid evidence");
+  });
+
+  test("rejects encoded traversal and a symlink that resolves outside the backend root", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "openwiki-backend-"));
+    const outsideDir = await mkdtemp(
+      path.join(os.tmpdir(), "openwiki-backend-outside-"),
+    );
+    await mkdir(path.join(rootDir, "openwiki"), { recursive: true });
+    await writeFile(path.join(outsideDir, "private.md"), "private", "utf8");
+    await symlink(
+      path.join(outsideDir, "private.md"),
+      path.join(rootDir, "openwiki", "escape.md"),
+    );
+    const backend = new OpenWikiLocalShellBackend({
+      docsOnly: true,
+      rootDir,
+      virtualMode: true,
+    });
+
+    const encodedTraversal = await backend.write(
+      "/openwiki/%2e%2e/AGENTS.md",
+      "bad",
+    );
+    expect(encodedTraversal.error).toContain("Path traversal not allowed");
+    const escapedRead = await backend.read("/openwiki/escape.md");
+    expect(escapedRead.error).toContain("outside root directory");
   });
 
   test("keeps chat-mode style backends unrestricted when docsOnly is false", async () => {
