@@ -20,6 +20,12 @@ describe("resolveModelId", () => {
     expect(resolveModelId({}, "anthropic")).toBe("claude-haiku-4-5");
   });
 
+  test("uses k3 for Kimi Code when nothing is configured", () => {
+    delete process.env[OPENWIKI_MODEL_ID_ENV_KEY];
+
+    expect(resolveModelId({}, "kimi-code")).toBe("k3");
+  });
+
   test("prefers an explicit option over the env var and the preset", () => {
     process.env[OPENWIKI_MODEL_ID_ENV_KEY] = "claude-opus-4-8";
 

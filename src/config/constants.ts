@@ -7,6 +7,7 @@ export const COPILOT_API_KEY_ENV_KEY = "COPILOT_API_KEY";
 export const COPILOT_BASE_URL_ENV_KEY = "COPILOT_BASE_URL";
 export const FIREWORKS_API_KEY_ENV_KEY = "FIREWORKS_API_KEY";
 export const FIREWORKS_BASE_URL_ENV_KEY = "FIREWORKS_BASE_URL";
+export const KIMI_API_TOKEN_ENV_KEY = "KIMI_API_TOKEN";
 export const NEBIUS_API_KEY_ENV_KEY = "NEBIUS_API_KEY";
 export const NVIDIA_API_KEY_ENV_KEY = "NVIDIA_API_KEY";
 export const NVIDIA_BASE_URL_ENV_KEY = "NVIDIA_BASE_URL";
@@ -92,6 +93,7 @@ export type OpenWikiProvider =
   | "fireworks"
   | "gemini"
   | "gemini-enterprise"
+  | "kimi-code"
   | "nebius"
   | "nvidia"
   | "openai"
@@ -117,7 +119,10 @@ export type ExternalCliAuthAdapter = "github-cli";
 
 export type SelectableOpenWikiProvider = OpenWikiProvider;
 
+export type ContextWindowClass = "200k" | "1m";
+
 export type ProviderModelOption = {
+  contextWindowClass?: ContextWindowClass;
   id: string;
   label: string;
 };
@@ -222,6 +227,7 @@ export const SELECTABLE_OPENWIKI_PROVIDERS = [
   "copilot",
   "gemini",
   "gemini-enterprise",
+  "kimi-code",
   "openrouter",
   "openai-compatible",
   "bedrock",
@@ -291,6 +297,12 @@ export const PROVIDER_CONFIGS: Record<OpenWikiProvider, ProviderConfig> = {
         label: "Kimi K2.7 Code",
       },
     ],
+  },
+  "kimi-code": {
+    apiKeyEnvKey: KIMI_API_TOKEN_ENV_KEY,
+    baseURL: "https://api.kimi.com/coding/v1",
+    label: "Kimi Code",
+    modelOptions: [{ contextWindowClass: "1m", id: "k3", label: "Kimi K3" }],
   },
   nebius: {
     apiKeyEnvKey: NEBIUS_API_KEY_ENV_KEY,
@@ -403,6 +415,16 @@ export function getProviderConfig(provider: OpenWikiProvider): ProviderConfig {
 
 export function getProviderLabel(provider: OpenWikiProvider): string {
   return getProviderConfig(provider).label;
+}
+
+export function getProviderContextWindowClass(
+  provider: OpenWikiProvider,
+  modelId: string,
+): ContextWindowClass {
+  return (
+    getProviderModelOptions(provider).find((model) => model.id === modelId)
+      ?.contextWindowClass ?? "200k"
+  );
 }
 
 export function getProviderApiKeyEnvKey(

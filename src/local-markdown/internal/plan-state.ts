@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type {
@@ -7,6 +8,7 @@ import type {
 import type { SourceManifest } from "./manifest.js";
 import {
   LOCAL_MARKDOWN_PLANNER_VERSION,
+  createPackingProvenance,
   createChunkId,
   createShardId,
   planChunkRange,
@@ -14,6 +16,7 @@ import {
   planShards,
   resolvePlannerLimits,
   type PlannedShard,
+  type PackingProvenance,
   type ResolvedPlannerLimits,
 } from "./planner.js";
 
@@ -22,6 +25,8 @@ type PersistedChunk = Omit<LocalMarkdownChunk, "content">;
 type PersistedPlan = {
   chunks: PersistedChunk[];
   limits: ResolvedPlannerLimits;
+  packing?: PackingProvenance;
+  planId?: string;
   shards: Array<{ chunkIds: string[]; id: string }>;
   snapshotId: string;
   version: string;
@@ -30,6 +35,8 @@ type PersistedPlan = {
 export type CompilationPlan = {
   chunks: LocalMarkdownChunk[];
   limits: ResolvedPlannerLimits;
+  packing?: PackingProvenance;
+  planId: string;
   shards: PlannedShard[];
 };
 
@@ -40,7 +47,11 @@ export async function resolveCompilationPlan(input: {
   plansRoot: string;
   request: LocalMarkdownCompileRequest;
   snapshotRoot: string;
-}): Promise<{ plan: CompilationPlan; persisted: PersistedPlan }> {
+}): Promise<{
+  plan: CompilationPlan;
+  persisted: PersistedPlan;
+  shouldPersist: boolean;
+}> {
   const planPath = join(input.plansRoot, `${input.manifest.snapshotId}.json`);
   const existing = await readPlan(planPath, input.manifest, input.snapshotRoot);
   const intent = input.request.intent ?? "update";
@@ -52,53 +63,83 @@ export async function resolveCompilationPlan(input: {
         intent === "retry-failed"
           ? (input.hasSuccessfulReceipt ?? (() => false))
           : (input.hasReceipt ?? (() => false)),
+        input.manifest.snapshotId,
       );
       return {
         plan: existing,
         persisted: serializePlan(existing, input.manifest),
+        shouldPersist: false,
       };
     }
 
-    const requestedLimits = resolvePlannerLimits(input.request.limits);
-    const chunks = await replanPendingChunks({
-      chunks: existing.chunks,
-      hasSuccessfulReceipt: input.hasSuccessfulReceipt ?? (() => false),
-      limits: requestedLimits,
-      manifest: input.manifest,
-      snapshotRoot: input.snapshotRoot,
-    });
+    const contextWindowClass = input.request.contextWindowClass ?? "200k";
+    const requestedLimits = resolvePlannerLimits(
+      input.request.limits,
+      contextWindowClass,
+    );
+    const chunks =
+      requestedLimits.maxChunkBytes === existing.limits.maxChunkBytes
+        ? existing.chunks
+        : await replanPendingChunks({
+            chunks: existing.chunks,
+            hasSuccessfulReceipt: input.hasSuccessfulReceipt ?? (() => false),
+            limits: requestedLimits,
+            manifest: input.manifest,
+            snapshotRoot: input.snapshotRoot,
+          });
     const replanned = {
       chunks,
       limits: requestedLimits,
+      packing: createPackingProvenance(contextWindowClass, requestedLimits),
+      planId: randomUUID(),
       shards: planReplannedShards(
         chunks,
         input.hasSuccessfulReceipt ?? (() => false),
         requestedLimits,
+        input.manifest.snapshotId,
       ),
     };
     return {
       plan: replanned,
       persisted: serializePlan(replanned, input.manifest),
+      shouldPersist: true,
     };
   }
 
-  const limits = resolvePlannerLimits(input.request.limits);
+  const contextWindowClass = input.request.contextWindowClass ?? "200k";
+  const limits = resolvePlannerLimits(input.request.limits, contextWindowClass);
   const chunks = await planChunks(input.snapshotRoot, input.manifest, limits);
-  const plan = { chunks, limits, shards: planShards(chunks, limits) };
-  return { plan, persisted: serializePlan(plan, input.manifest) };
+  const plan = {
+    chunks,
+    limits,
+    packing: createPackingProvenance(contextWindowClass, limits),
+    planId: randomUUID(),
+    shards: planShards(chunks, limits, input.manifest.snapshotId),
+  };
+  return {
+    plan,
+    persisted: serializePlan(plan, input.manifest),
+    shouldPersist: true,
+  };
 }
 
 function assertPendingShardsFitLimits(
   plan: CompilationPlan,
   hasReusableReceipt: (chunkId: string) => boolean,
+  snapshotId: string,
 ): void {
+  // Legacy v3 plans predate packing provenance and were validated with their
+  // original byte estimator when written. A normal resume must not reinterpret
+  // or reject that immutable plan under mixed-char-v1; explicit --replan opts
+  // into the new policy.
+  if (plan.packing === undefined) return;
   for (const shard of plan.shards) {
     const pending = shard.chunks.filter(
       (chunk) => !hasReusableReceipt(chunk.id),
     );
     if (pending.length === 0) continue;
     try {
-      if (planShards(pending, plan.limits).length !== 1) {
+      if (planShards(pending, plan.limits, snapshotId).length !== 1) {
         throw new Error("Persisted shard must be split under its limits");
       }
     } catch (error) {
@@ -114,11 +155,12 @@ function planReplannedShards(
   chunks: LocalMarkdownChunk[],
   hasSuccessfulReceipt: (chunkId: string) => boolean,
   limits: ResolvedPlannerLimits,
+  snapshotId: string,
 ): PlannedShard[] {
   const shards: PlannedShard[] = [];
   let pending: LocalMarkdownChunk[] = [];
   const flushPending = (): void => {
-    shards.push(...planShards(pending, limits));
+    shards.push(...planShards(pending, limits, snapshotId));
     pending = [];
   };
 
@@ -296,7 +338,19 @@ async function readPlan(
   if (shardChunkIds.size !== chunks.length) {
     throw new Error("Persisted Local Markdown plan omits planned chunks");
   }
-  return { chunks, limits, shards };
+  const planId =
+    typeof parsed.planId === "string" && parsed.planId.length > 0
+      ? parsed.planId
+      : createHash("sha256")
+          .update(manifest.snapshotId)
+          .update("\0")
+          .update(
+            parsed.shards
+              .map((shard) => `${shard.id}:${shard.chunkIds.join(",")}`)
+              .join("\0"),
+          )
+          .digest("hex");
+  return { chunks, limits, packing: parsed.packing, planId, shards };
 }
 
 function assertExactCoverage(
@@ -340,6 +394,8 @@ function serializePlan(
       return metadata;
     }),
     limits: plan.limits,
+    ...(plan.packing === undefined ? {} : { packing: plan.packing }),
+    planId: plan.planId,
     shards: plan.shards.map((shard) => ({
       chunkIds: shard.chunks.map((chunk) => chunk.id),
       id: shard.id,

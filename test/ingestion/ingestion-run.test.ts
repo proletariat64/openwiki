@@ -222,6 +222,29 @@ describe("runOpenWikiIngestion", () => {
     expect(runOpenWikiAgent).not.toHaveBeenCalled();
   });
 
+  test("propagates the configured provider model context class to Local Markdown", async () => {
+    vi.mocked(createConfiguredOpenWikiModel).mockResolvedValueOnce({
+      model: {} as never,
+      modelId: "k3",
+      provider: "kimi-code",
+    });
+    const connector = makeConnector("local-markdown");
+    const source = makeSourceInstance({
+      connectorConfig: { path: "/home/user/docs/knowledge-base" },
+      connectorId: "local-markdown",
+      id: "local-docs",
+    });
+    primeRun(makeConfig([source]), {
+      ["local-markdown" as ConnectorId]: connector,
+    });
+
+    await runOpenWikiIngestion(undefined, { target: "local-markdown" });
+
+    expect(compileLocalMarkdown).toHaveBeenCalledWith(
+      expect.objectContaining({ contextWindowClass: "1m" }),
+    );
+  });
+
   test("prints structured Local Markdown failure diagnostics", async () => {
     const connector = makeConnector("local-markdown");
     const source = makeSourceInstance({

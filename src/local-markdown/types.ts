@@ -122,6 +122,7 @@ export type LocalMarkdownRunIntent =
 
 export type LocalMarkdownCompileRequest = {
   adoptLegacy?: boolean;
+  contextWindowClass?: ContextWindowClass;
   intent?: LocalMarkdownRunIntent;
   limits?: LocalMarkdownCompilerLimits;
   model: LocalMarkdownModelAdapter;
@@ -132,3 +133,4 @@ export type LocalMarkdownCompileRequest = {
   stateRoot: string;
   wikiRoot: string;
 };
+import type { ContextWindowClass } from "../config/constants.js";

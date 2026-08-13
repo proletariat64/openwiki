@@ -1256,7 +1256,7 @@ describe("compileLocalMarkdown", () => {
         maxReduceTokens: 10_000,
         maxShardBytes: 10_000,
         maxShardDocuments: 20,
-        maxShardTokens: 1_250,
+        maxShardTokens: 700,
       },
       model: createFakeModel(calls),
       sourceId: "token-budget",
@@ -1267,6 +1267,796 @@ describe("compileLocalMarkdown", () => {
 
     expect(report.status).toBe("complete");
     expect(calls.filter((call) => call.startsWith("map:"))).toHaveLength(2);
+  });
+
+  test("persists the 1m context class with its effective map limits", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openwiki-local-markdown-"));
+    const sourceRoot = join(root, "source");
+    const stateRoot = join(root, "state");
+    await mkdir(sourceRoot, { recursive: true });
+    await writeFile(join(sourceRoot, "a.md"), "# Evidence\n", "utf8");
+
+    const report = await compileLocalMarkdown({
+      contextWindowClass: "1m",
+      model: createFakeModel([]),
+      sourceId: "one-million-context",
+      sourceRoot,
+      stateRoot,
+      wikiRoot: join(root, "wiki"),
+    });
+    const persisted = JSON.parse(
+      await readFile(
+        join(
+          stateRoot,
+          "local-markdown",
+          "one-million-context",
+          "plans",
+          `${report.snapshotId}.json`,
+        ),
+        "utf8",
+      ),
+    ) as {
+      limits: { maxShardBytes: number; maxShardTokens: number };
+      packing: {
+        contextWindowClass: string;
+        contentByteLimit: number;
+        effectiveMapInputTokens: number;
+        estimatorVersion: string;
+      };
+      version: string;
+    };
+
+    expect(persisted).toMatchObject({
+      limits: { maxShardBytes: 3_200_000, maxShardTokens: 800_000 },
+      packing: {
+        contextWindowClass: "1m",
+        contentByteLimit: 3_200_000,
+        effectiveMapInputTokens: 800_000,
+        estimatorVersion: "mixed-char-v1",
+      },
+      version: "3",
+    });
+  });
+
+  test("persists the default 200k context class with its effective map limits", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openwiki-local-markdown-"));
+    const sourceRoot = join(root, "source");
+    const stateRoot = join(root, "state");
+    await mkdir(sourceRoot, { recursive: true });
+    await writeFile(join(sourceRoot, "a.md"), "# Evidence\n", "utf8");
+
+    const report = await compileLocalMarkdown({
+      model: createFakeModel([]),
+      sourceId: "default-context",
+      sourceRoot,
+      stateRoot,
+      wikiRoot: join(root, "wiki"),
+    });
+    const persisted = JSON.parse(
+      await readFile(
+        join(
+          stateRoot,
+          "local-markdown",
+          "default-context",
+          "plans",
+          `${report.snapshotId}.json`,
+        ),
+        "utf8",
+      ),
+    ) as {
+      limits: { maxShardBytes: number; maxShardTokens: number };
+      packing: {
+        contentByteLimit: number;
+        contextWindowClass: string;
+        effectiveMapInputTokens: number;
+        estimatorVersion: string;
+      };
+    };
+
+    expect(persisted).toMatchObject({
+      limits: { maxShardBytes: 768_000, maxShardTokens: 192_000 },
+      packing: {
+        contentByteLimit: 768_000,
+        contextWindowClass: "200k",
+        effectiveMapInputTokens: 192_000,
+        estimatorVersion: "mixed-char-v1",
+      },
+    });
+  });
+
+  test("applies mixed-char-v1 classes, JSON escaping, and both rounding steps", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openwiki-local-markdown-"));
+    const sourceRoot = join(root, "source");
+    await mkdir(sourceRoot, { recursive: true });
+    await writeFile(
+      join(sourceRoot, "mixed.md"),
+      '# 表格|Col\n|---|---|\n|中|A9|\n```json\n{"k":"€\\\\🙂"}\n```\n\u0301',
+      "utf8",
+    );
+
+    const accepted = await compileLocalMarkdown({
+      limits: {
+        maxChunkBytes: 1_000,
+        maxShardBytes: 1_000,
+        maxShardTokens: 647,
+      },
+      model: createFakeModel([]),
+      sourceId: "mixed-estimator-accepted",
+      sourceRoot,
+      stateRoot: join(root, "accepted-state"),
+      wikiRoot: join(root, "accepted-wiki"),
+    });
+    expect(accepted.status).toBe("complete");
+
+    await expect(
+      compileLocalMarkdown({
+        limits: {
+          maxChunkBytes: 1_000,
+          maxShardBytes: 1_000,
+          maxShardTokens: 646,
+        },
+        model: createFakeModel([]),
+        sourceId: "mixed-estimator-rejected",
+        sourceRoot,
+        stateRoot: join(root, "rejected-state"),
+        wikiRoot: join(root, "rejected-wiki"),
+      }),
+    ).rejects.toThrow(/exceeds the shard token limit/u);
+  });
+
+  test("context-only replan preserves every legacy chunk id and byte range", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openwiki-local-markdown-"));
+    const sourceRoot = join(root, "source");
+    const stateRoot = join(root, "state");
+    const sourceId = "context-only-replan";
+    await mkdir(sourceRoot, { recursive: true });
+    await writeFile(
+      join(sourceRoot, "large.md"),
+      "alpha\n\n".repeat(30),
+      "utf8",
+    );
+
+    const controller = new AbortController();
+    const firstModel = createFakeModel([]);
+    const originalCompile = firstModel.compileShard;
+    firstModel.compileShard = async (input) => {
+      const result = await originalCompile(input);
+      controller.abort();
+      return result;
+    };
+    const interrupted = await compileLocalMarkdown({
+      limits: { maxChunkBytes: 40, maxShardBytes: 40 },
+      model: firstModel,
+      signal: controller.signal,
+      sourceId,
+      sourceRoot,
+      stateRoot,
+      wikiRoot: join(root, "wiki"),
+    });
+    const planPath = join(
+      stateRoot,
+      "local-markdown",
+      sourceId,
+      "plans",
+      `${interrupted.snapshotId}.json`,
+    );
+    const before = JSON.parse(await readFile(planPath, "utf8")) as {
+      chunks: Array<{ endByte: number; id: string; startByte: number }>;
+    };
+
+    await compileLocalMarkdown({
+      contextWindowClass: "1m",
+      intent: "replan",
+      limits: { maxChunkBytes: 40 },
+      model: createFakeModel([]),
+      sourceId,
+      sourceRoot,
+      stateRoot,
+      wikiRoot: join(root, "wiki"),
+    });
+    const after = JSON.parse(await readFile(planPath, "utf8")) as {
+      chunks: Array<{ endByte: number; id: string; startByte: number }>;
+    };
+
+    expect(after.chunks).toEqual(before.chunks);
+  });
+
+  test("normal resume leaves a legacy v3 plan byte-for-byte unchanged", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openwiki-local-markdown-"));
+    const sourceRoot = join(root, "source");
+    const stateRoot = join(root, "state");
+    const wikiRoot = join(root, "wiki");
+    const sourceId = "legacy-plan-resume";
+    await mkdir(sourceRoot, { recursive: true });
+    await writeFile(join(sourceRoot, "a.md"), "# Evidence\n", "utf8");
+
+    const first = await compileLocalMarkdown({
+      model: createFakeModel([]),
+      sourceId,
+      sourceRoot,
+      stateRoot,
+      wikiRoot,
+    });
+    const planPath = join(
+      stateRoot,
+      "local-markdown",
+      sourceId,
+      "plans",
+      `${first.snapshotId}.json`,
+    );
+    const current = JSON.parse(await readFile(planPath, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    delete current.packing;
+    delete current.planId;
+    const legacy = `${JSON.stringify(current, null, 2)}\n`;
+    await writeFile(planPath, legacy, "utf8");
+
+    const resumed = await compileLocalMarkdown({
+      contextWindowClass: "1m",
+      model: createFakeModel([]),
+      sourceId,
+      sourceRoot,
+      stateRoot,
+      wikiRoot,
+    });
+
+    expect(resumed.status).toBe("complete");
+    expect(resumed.counts.mapCalls).toBe(0);
+    expect(await readFile(planPath, "utf8")).toBe(legacy);
+  });
+
+  test("persists a context split before either child is invoked", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openwiki-local-markdown-"));
+    const sourceRoot = join(root, "source");
+    const stateRoot = join(root, "state");
+    const sourceId = "context-split";
+    await mkdir(sourceRoot, { recursive: true });
+    await writeFile(join(sourceRoot, "large.md"), "x".repeat(80), "utf8");
+    const observedSizes: number[] = [];
+    const model = createFakeModel([]);
+    const successfulCompile = model.compileShard;
+    model.compileShard = async (input) => {
+      observedSizes.push(input.chunks.length);
+      if (input.chunks.length > 1) {
+        throw Object.assign(new Error("maximum context length exceeded"), {
+          code: "context_length_exceeded",
+          status: 400,
+        });
+      }
+      const database = new Database(
+        join(stateRoot, "local-markdown", sourceId, "ledger.sqlite"),
+      );
+      const split = database
+        .prepare(
+          "SELECT trigger FROM adaptive_splits WHERE left_child_id = ? OR right_child_id = ?",
+        )
+        .get(input.shardId, input.shardId) as { trigger: string } | undefined;
+      database.close();
+      expect(split?.trigger).toBe("context_length");
+      return successfulCompile(input);
+    };
+
+    const report = await compileLocalMarkdown({
+      limits: {
+        maxChunkBytes: 40,
+        maxShardBytes: 1_000,
+        retryBaseDelayMs: 1,
+      },
+      model,
+      sourceId,
+      sourceRoot,
+      stateRoot,
+      wikiRoot: join(root, "wiki"),
+    });
+
+    expect(report.status).toBe("complete");
+    expect(observedSizes).toEqual([2, 1, 1]);
+    expect(report.counts.mapCalls).toBe(3);
+  });
+
+  test("splits after two adjacent overloads but not after an intervening timeout", async () => {
+    async function run(
+      sequence: Array<"overload" | "timeout">,
+      sourceId: string,
+    ) {
+      const root = await mkdtemp(join(tmpdir(), "openwiki-local-markdown-"));
+      const sourceRoot = join(root, "source");
+      const stateRoot = join(root, "state");
+      await mkdir(sourceRoot, { recursive: true });
+      await writeFile(join(sourceRoot, "large.md"), "x".repeat(80), "utf8");
+      const sizes: number[] = [];
+      const model = createFakeModel([]);
+      const successfulCompile = model.compileShard;
+      let failureIndex = 0;
+      model.compileShard = (input) => {
+        sizes.push(input.chunks.length);
+        if (input.chunks.length > 1 && failureIndex < sequence.length) {
+          const kind = sequence[failureIndex++];
+          return Promise.reject(
+            kind === "overload"
+              ? Object.assign(new Error("provider overloaded"), {
+                  type: "overloaded_error",
+                })
+              : Object.assign(new Error("request timed out"), {
+                  name: "TimeoutError",
+                }),
+          );
+        }
+        return successfulCompile(input);
+      };
+      const report = await compileLocalMarkdown({
+        limits: {
+          maxChunkBytes: 40,
+          maxShardBytes: 1_000,
+          retryAttempts: 3,
+          retryBaseDelayMs: 1,
+        },
+        model,
+        sourceId,
+        sourceRoot,
+        stateRoot,
+        wikiRoot: join(root, "wiki"),
+      });
+      const database = new Database(
+        join(stateRoot, "local-markdown", sourceId, "ledger.sqlite"),
+      );
+      const splitCount = (
+        database
+          .prepare("SELECT count(*) AS count FROM adaptive_splits")
+          .get() as {
+          count: number;
+        }
+      ).count;
+      database.close();
+      return { report, sizes, splitCount };
+    }
+
+    const adjacent = await run(["overload", "overload"], "overload-split");
+    expect(adjacent.report.status).toBe("complete");
+    expect(adjacent.sizes).toEqual([2, 2, 1, 1]);
+    expect(adjacent.splitCount).toBe(1);
+
+    const separated = await run(
+      ["overload", "timeout", "overload"],
+      "overload-separated",
+    );
+    expect(separated.report.status).toBe("complete");
+    expect(separated.sizes).toEqual([2, 2, 2, 2]);
+    expect(separated.splitCount).toBe(0);
+  });
+
+  test.each([
+    [
+      "admission-capacity",
+      () =>
+        Object.assign(
+          new Error(
+            "503 Chat admission capacity is temporarily unavailable. Retry shortly.",
+          ),
+          { status: 503 },
+        ),
+      "overload",
+    ],
+    [
+      "adjacent-timeouts",
+      () => Object.assign(new Error("request timed out"), { name: "TimeoutError" }),
+      "timeout",
+    ],
+  ])(
+    "splits a multi-chunk shard after repeated %s failures",
+    async (sourceId, createError, expectedTrigger) => {
+      const root = await mkdtemp(join(tmpdir(), "openwiki-local-markdown-"));
+      const sourceRoot = join(root, "source");
+      const stateRoot = join(root, "state");
+      await mkdir(sourceRoot, { recursive: true });
+      await writeFile(join(sourceRoot, "large.md"), "x".repeat(80), "utf8");
+      const sizes: number[] = [];
+      const model = createFakeModel([]);
+      const succeed = model.compileShard;
+      model.compileShard = (input) => {
+        sizes.push(input.chunks.length);
+        return input.chunks.length > 1
+          ? Promise.reject(createError())
+          : succeed(input);
+      };
+
+      const report = await compileLocalMarkdown({
+        limits: {
+          maxChunkBytes: 40,
+          maxShardBytes: 1_000,
+          retryAttempts: 3,
+          retryBaseDelayMs: 1,
+        },
+        model,
+        sourceId,
+        sourceRoot,
+        stateRoot,
+        wikiRoot: join(root, "wiki"),
+      });
+      const database = new Database(
+        join(stateRoot, "local-markdown", sourceId, "ledger.sqlite"),
+      );
+      const split = database
+        .prepare("SELECT trigger FROM adaptive_splits LIMIT 1")
+        .get() as { trigger: string } | undefined;
+      database.close();
+
+      expect(report.status).toBe("complete");
+      expect(report.counts.failedChunks).toBe(0);
+      expect(sizes).toEqual([2, 2, 1, 1]);
+      expect(split?.trigger).toBe(expectedTrigger);
+    },
+  );
+
+  test.each([
+    ["rate-limit", { status: 429 }, "rate_limit"],
+    ["server-error", { status: 500 }, "provider_server"],
+  ])(
+    "does not split a generic %s response",
+    async (sourceId, providerError, expectedClass) => {
+      const root = await mkdtemp(join(tmpdir(), "openwiki-local-markdown-"));
+      const sourceRoot = join(root, "source");
+      const stateRoot = join(root, "state");
+      await mkdir(sourceRoot, { recursive: true });
+      await writeFile(join(sourceRoot, "large.md"), "x".repeat(80), "utf8");
+      const sizes: number[] = [];
+      const model = createFakeModel([]);
+      model.compileShard = (input) => {
+        sizes.push(input.chunks.length);
+        return Promise.reject(
+          Object.assign(new Error("generic provider failure"), providerError),
+        );
+      };
+
+      const report = await compileLocalMarkdown({
+        limits: {
+          maxChunkBytes: 40,
+          maxShardBytes: 1_000,
+          retryAttempts: 2,
+          retryBaseDelayMs: 1,
+        },
+        model,
+        sourceId,
+        sourceRoot,
+        stateRoot,
+        wikiRoot: join(root, "wiki"),
+      });
+      const database = new Database(
+        join(stateRoot, "local-markdown", sourceId, "ledger.sqlite"),
+      );
+      const splitCount = (
+        database
+          .prepare("SELECT count(*) AS count FROM adaptive_splits")
+          .get() as {
+          count: number;
+        }
+      ).count;
+      const receipt = database
+        .prepare("SELECT error_class FROM receipts LIMIT 1")
+        .get() as { error_class: string };
+      database.close();
+
+      expect(report.status).toBe("incomplete");
+      expect(report.counts.failedChunks).toBe(2);
+      expect(sizes).toEqual([2, 2]);
+      expect(splitCount).toBe(0);
+      expect(receipt.error_class).toBe(expectedClass);
+    },
+  );
+
+  test("keeps a context-failing single chunk visible without split lineage", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openwiki-local-markdown-"));
+    const sourceRoot = join(root, "source");
+    const stateRoot = join(root, "state");
+    const sourceId = "unsplittable-context";
+    await mkdir(sourceRoot, { recursive: true });
+    await writeFile(join(sourceRoot, "single.md"), "evidence", "utf8");
+    const model = createFakeModel([]);
+    model.compileShard = () =>
+      Promise.reject(
+        Object.assign(new Error("maximum context length exceeded"), {
+          code: "context_length_exceeded",
+          status: 400,
+        }),
+      );
+
+    const report = await compileLocalMarkdown({
+      limits: { retryAttempts: 2, retryBaseDelayMs: 1 },
+      model,
+      sourceId,
+      sourceRoot,
+      stateRoot,
+      wikiRoot: join(root, "wiki"),
+    });
+    const database = new Database(
+      join(stateRoot, "local-markdown", sourceId, "ledger.sqlite"),
+    );
+    const splitCount = (
+      database
+        .prepare("SELECT count(*) AS count FROM adaptive_splits")
+        .get() as {
+        count: number;
+      }
+    ).count;
+    database.close();
+
+    expect(report.status).toBe("incomplete");
+    expect(report.counts.failedChunks).toBe(1);
+    expect(report.errors).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ errorClass: "failed_receipts" }),
+      ]),
+    );
+    expect(splitCount).toBe(0);
+  });
+
+  test.each([
+    ["timeout-code", "ETIMEDOUT", "timeout"],
+    ["transport-code", "ECONNRESET", "transport"],
+    ["filesystem-code", "EACCES", "filesystem"],
+  ])(
+    "persists normalized %s diagnostics",
+    async (sourceId, code, expectedClass) => {
+      const root = await mkdtemp(join(tmpdir(), "openwiki-local-markdown-"));
+      const sourceRoot = join(root, "source");
+      const stateRoot = join(root, "state");
+      await mkdir(sourceRoot, { recursive: true });
+      await writeFile(join(sourceRoot, "a.md"), "evidence", "utf8");
+      const model = createFakeModel([]);
+      model.compileShard = () =>
+        Promise.reject(Object.assign(new Error("provider failure"), { code }));
+
+      await compileLocalMarkdown({
+        limits: { retryAttempts: 1 },
+        model,
+        sourceId,
+        sourceRoot,
+        stateRoot,
+        wikiRoot: join(root, "wiki"),
+      });
+      const database = new Database(
+        join(stateRoot, "local-markdown", sourceId, "ledger.sqlite"),
+      );
+      const receipt = database
+        .prepare("SELECT error_class FROM receipts")
+        .get() as { error_class: string };
+      database.close();
+
+      expect(receipt.error_class).toBe(expectedClass);
+    },
+  );
+
+  test("starts each split child with a fresh overload counter", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openwiki-local-markdown-"));
+    const sourceRoot = join(root, "source");
+    const stateRoot = join(root, "state");
+    const sourceId = "child-overload-counter";
+    await mkdir(sourceRoot, { recursive: true });
+    await writeFile(join(sourceRoot, "large.md"), "x".repeat(160), "utf8");
+    const attempts = new Map<string, number>();
+    const sizes: number[] = [];
+    const model = createFakeModel([]);
+    const succeed = model.compileShard;
+    model.compileShard = (input) => {
+      sizes.push(input.chunks.length);
+      const attempt = (attempts.get(input.shardId) ?? 0) + 1;
+      attempts.set(input.shardId, attempt);
+      if (input.chunks.length === 4 || attempt === 1) {
+        return Promise.reject(
+          Object.assign(new Error("provider overloaded"), {
+            type: "overloaded_error",
+          }),
+        );
+      }
+      return succeed(input);
+    };
+
+    const report = await compileLocalMarkdown({
+      limits: {
+        maxChunkBytes: 40,
+        maxShardBytes: 1_000,
+        retryAttempts: 3,
+        retryBaseDelayMs: 1,
+      },
+      model,
+      sourceId,
+      sourceRoot,
+      stateRoot,
+      wikiRoot: join(root, "wiki"),
+    });
+
+    expect(report.status).toBe("complete");
+    expect(sizes).toEqual([4, 4, 2, 2, 2, 2]);
+  });
+
+  test("retries an invalid receipt set before marking the shard failed", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openwiki-local-markdown-"));
+    const sourceRoot = join(root, "source");
+    await mkdir(sourceRoot, { recursive: true });
+    await writeFile(join(sourceRoot, "large.md"), "x".repeat(80), "utf8");
+    const model = createFakeModel([]);
+    const succeed = model.compileShard;
+    let attempts = 0;
+    model.compileShard = async (input) => {
+      attempts += 1;
+      const result = await succeed(input);
+      return attempts === 1
+        ? { receipts: result.receipts.slice(0, 1) }
+        : result;
+    };
+
+    const report = await compileLocalMarkdown({
+      limits: {
+        maxChunkBytes: 40,
+        maxShardBytes: 1_000,
+        retryAttempts: 2,
+        retryBaseDelayMs: 1,
+      },
+      model,
+      sourceId: "invalid-receipt-retry",
+      sourceRoot,
+      stateRoot: join(root, "state"),
+      wikiRoot: join(root, "wiki"),
+    });
+
+    expect(report.status).toBe("complete");
+    expect(report.counts.failedChunks).toBe(0);
+    expect(report.counts.mapCalls).toBe(2);
+    expect(attempts).toBe(2);
+  });
+
+  test("persists exhausted receipt validation as invalid_response", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openwiki-local-markdown-"));
+    const sourceRoot = join(root, "source");
+    const stateRoot = join(root, "state");
+    const sourceId = "invalid-receipt-failure";
+    await mkdir(sourceRoot, { recursive: true });
+    await writeFile(join(sourceRoot, "large.md"), "x".repeat(40), "utf8");
+    const model = createFakeModel([]);
+    const succeed = model.compileShard;
+    model.compileShard = async (input) => {
+      const result = await succeed(input);
+      return { receipts: result.receipts.slice(0, 0) };
+    };
+
+    const report = await compileLocalMarkdown({
+      limits: {
+        maxChunkBytes: 40,
+        maxShardBytes: 1_000,
+        retryAttempts: 2,
+        retryBaseDelayMs: 1,
+      },
+      model,
+      sourceId,
+      sourceRoot,
+      stateRoot,
+      wikiRoot: join(root, "wiki"),
+    });
+    const database = new Database(
+      join(stateRoot, "local-markdown", sourceId, "ledger.sqlite"),
+    );
+    const receipt = database
+      .prepare(
+        "SELECT attempt_count, error_class, error_detail FROM receipts LIMIT 1",
+      )
+      .get() as {
+      attempt_count: number;
+      error_class: string;
+      error_detail: string;
+    };
+    database.close();
+
+    expect(report.status).toBe("incomplete");
+    expect(report.counts.mapCalls).toBe(2);
+    expect(receipt).toMatchObject({
+      attempt_count: 2,
+      error_class: "invalid_response",
+    });
+    expect(receipt.error_detail).toContain("Model returned 0 receipts for 1");
+  });
+
+  test("splits a multi-chunk shard after invalid receipt retries are exhausted", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openwiki-local-markdown-"));
+    const sourceRoot = join(root, "source");
+    const stateRoot = join(root, "state");
+    const sourceId = "invalid-receipt-split";
+    await mkdir(sourceRoot, { recursive: true });
+    await writeFile(join(sourceRoot, "large.md"), "x".repeat(80), "utf8");
+    const model = createFakeModel([]);
+    const succeed = model.compileShard;
+    const sizes: number[] = [];
+    model.compileShard = async (input) => {
+      sizes.push(input.chunks.length);
+      const result = await succeed(input);
+      return input.chunks.length > 1
+        ? { receipts: result.receipts.slice(0, -1) }
+        : result;
+    };
+
+    const report = await compileLocalMarkdown({
+      limits: {
+        maxChunkBytes: 40,
+        maxShardBytes: 1_000,
+        retryAttempts: 2,
+        retryBaseDelayMs: 1,
+      },
+      model,
+      sourceId,
+      sourceRoot,
+      stateRoot,
+      wikiRoot: join(root, "wiki"),
+    });
+    const database = new Database(
+      join(stateRoot, "local-markdown", sourceId, "ledger.sqlite"),
+    );
+    const split = database
+      .prepare("SELECT trigger FROM adaptive_splits LIMIT 1")
+      .get() as { trigger: string } | undefined;
+    database.close();
+
+    expect(report.status).toBe("complete");
+    expect(report.counts.failedChunks).toBe(0);
+    expect(report.counts.mapCalls).toBe(4);
+    expect(sizes).toEqual([2, 2, 1, 1]);
+    expect(split?.trigger).toBe("invalid_response");
+  });
+
+  test("resumes split children without reconstructing the parent or repeating success", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openwiki-local-markdown-"));
+    const sourceRoot = join(root, "source");
+    const stateRoot = join(root, "state");
+    const wikiRoot = join(root, "wiki");
+    await mkdir(sourceRoot, { recursive: true });
+    await writeFile(join(sourceRoot, "large.md"), "x".repeat(80), "utf8");
+    const controller = new AbortController();
+    const firstSizes: number[] = [];
+    const firstModel = createFakeModel([]);
+    const firstSuccess = firstModel.compileShard;
+    firstModel.compileShard = async (input) => {
+      firstSizes.push(input.chunks.length);
+      if (input.chunks.length > 1) {
+        throw Object.assign(new Error("context length exceeded"), {
+          code: "context_length_exceeded",
+        });
+      }
+      const result = await firstSuccess(input);
+      controller.abort();
+      return result;
+    };
+    const interrupted = await compileLocalMarkdown({
+      limits: { maxChunkBytes: 40, maxShardBytes: 1_000 },
+      model: firstModel,
+      signal: controller.signal,
+      sourceId: "split-resume",
+      sourceRoot,
+      stateRoot,
+      wikiRoot,
+    });
+    expect(interrupted.status).toBe("incomplete");
+    expect(interrupted.counts.terminalChunks).toBe(1);
+    expect(firstSizes).toEqual([2, 1]);
+
+    const resumedSizes: number[] = [];
+    const resumedModel = createFakeModel([]);
+    const resumedSuccess = resumedModel.compileShard;
+    resumedModel.compileShard = (input) => {
+      resumedSizes.push(input.chunks.length);
+      return resumedSuccess(input);
+    };
+    const resumed = await compileLocalMarkdown({
+      limits: { maxChunkBytes: 40, maxShardBytes: 1_000 },
+      model: resumedModel,
+      sourceId: "split-resume",
+      sourceRoot,
+      stateRoot,
+      wikiRoot,
+    });
+
+    expect(resumed.status).toBe("complete");
+    expect(resumed.counts.reusedChunks).toBe(1);
+    expect(resumedSizes).toEqual([1]);
   });
 
   test("rejects source, state, and wiki roots that overlap", async () => {

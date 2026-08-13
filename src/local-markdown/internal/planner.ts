@@ -1,11 +1,20 @@
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import type { ContextWindowClass } from "../../config/constants.js";
 import type { LocalMarkdownChunk } from "../types.js";
 import type { ManifestEntry, SourceManifest } from "./manifest.js";
+import { serializeLocalMarkdownMapRequest } from "./map-message.js";
 
 export const LOCAL_MARKDOWN_PLANNER_VERSION = "3";
-const INPUT_PROMPT_RESERVE_TOKENS = 1024;
+export const LOCAL_MARKDOWN_ESTIMATOR_VERSION = "mixed-char-v1";
+
+export type PackingProvenance = {
+  contentByteLimit: number;
+  contextWindowClass: ContextWindowClass;
+  effectiveMapInputTokens: number;
+  estimatorVersion: typeof LOCAL_MARKDOWN_ESTIMATOR_VERSION;
+};
 
 export type ResolvedPlannerLimits = {
   maxChunkBytes: number;
@@ -24,23 +33,44 @@ export type PlannedShard = {
   id: string;
 };
 
-const DEFAULT_LIMITS: ResolvedPlannerLimits = {
+const DEFAULT_LIMITS = {
   maxChunkBytes: 64 * 1024,
   maxReduceArtifacts: 24,
   maxReduceBytes: 192 * 1024,
   // Keep a 32 Ki-token output margin for a conservative 128 Ki context.
   maxReduceTokens: 96 * 1024,
-  maxShardBytes: 192 * 1024,
   maxShardDocuments: 8,
-  maxShardTokens: 96 * 1024,
   retryBaseDelayMs: 500,
   retryAttempts: 3,
+};
+
+const CONTEXT_CLASS_LIMITS: Record<
+  ContextWindowClass,
+  Pick<ResolvedPlannerLimits, "maxShardBytes" | "maxShardTokens">
+> = {
+  "200k": { maxShardBytes: 768_000, maxShardTokens: 192_000 },
+  "1m": { maxShardBytes: 3_200_000, maxShardTokens: 800_000 },
 };
 
 /** Conservative provider-independent estimate used only for bounded planning. */
 export function estimateTokens(value: string): number {
   // Providers can fall back to one token per UTF-8 byte for arbitrary input.
   return Math.max(1, Buffer.byteLength(value));
+}
+
+export function estimateMixedTextTokens(value: string): number {
+  let weighted = 0;
+  for (const character of value) {
+    if (/\p{Script=Han}/u.test(character)) weighted += 1;
+    else if (/[A-Za-z]/u.test(character)) weighted += 0.4;
+    else if (/\p{Number}/u.test(character)) weighted += 0.6;
+    else if (/\p{White_Space}/u.test(character)) weighted += 0.2;
+    else if (/\p{Punctuation}/u.test(character)) weighted += 0.8;
+    else if (/\p{Symbol}/u.test(character)) weighted += 0.8;
+    else weighted += 1;
+  }
+  const estimatedContent = Math.ceil(weighted);
+  return Math.max(1, Math.ceil(estimatedContent * 1.1 * 1.3));
 }
 
 function digest(value: string): string {
@@ -71,7 +101,9 @@ function positiveInteger(value: number | undefined, fallback: number): number {
 
 export function resolvePlannerLimits(
   limits: Partial<ResolvedPlannerLimits> | undefined,
+  contextWindowClass: ContextWindowClass = "200k",
 ): ResolvedPlannerLimits {
+  const contextLimits = CONTEXT_CLASS_LIMITS[contextWindowClass];
   const resolved = {
     maxChunkBytes: positiveInteger(
       limits?.maxChunkBytes,
@@ -91,7 +123,7 @@ export function resolvePlannerLimits(
     ),
     maxShardBytes: positiveInteger(
       limits?.maxShardBytes,
-      DEFAULT_LIMITS.maxShardBytes,
+      contextLimits.maxShardBytes,
     ),
     maxShardDocuments: positiveInteger(
       limits?.maxShardDocuments,
@@ -99,7 +131,7 @@ export function resolvePlannerLimits(
     ),
     maxShardTokens: positiveInteger(
       limits?.maxShardTokens,
-      DEFAULT_LIMITS.maxShardTokens,
+      contextLimits.maxShardTokens,
     ),
     retryBaseDelayMs: positiveInteger(
       limits?.retryBaseDelayMs,
@@ -116,6 +148,18 @@ export function resolvePlannerLimits(
     );
   }
   return resolved;
+}
+
+export function createPackingProvenance(
+  contextWindowClass: ContextWindowClass,
+  limits: ResolvedPlannerLimits,
+): PackingProvenance {
+  return {
+    contentByteLimit: limits.maxShardBytes,
+    contextWindowClass,
+    effectiveMapInputTokens: limits.maxShardTokens,
+    estimatorVersion: LOCAL_MARKDOWN_ESTIMATOR_VERSION,
+  };
 }
 
 function utf8Boundary(
@@ -230,11 +274,11 @@ export async function planChunks(
 export function planShards(
   chunks: LocalMarkdownChunk[],
   limits: ResolvedPlannerLimits,
+  snapshotId: string,
 ): PlannedShard[] {
   const shards: PlannedShard[] = [];
   let current: LocalMarkdownChunk[] = [];
   let currentBytes = 0;
-  let currentTokens = INPUT_PROMPT_RESERVE_TOKENS;
   let documents = new Set<string>();
 
   function flush(): void {
@@ -247,19 +291,17 @@ export function planShards(
     });
     current = [];
     currentBytes = 0;
-    currentTokens = INPUT_PROMPT_RESERVE_TOKENS;
     documents = new Set<string>();
   }
 
   for (const chunk of chunks) {
     const nextBytes = Buffer.byteLength(chunk.content);
-    const nextTokens = estimateTokens(
-      JSON.stringify({
-        chunkId: chunk.id,
-        content: chunk.content,
-        endByte: chunk.endByte,
-        relativePath: chunk.relativePath,
-        startByte: chunk.startByte,
+    const candidate = [...current, chunk];
+    const candidateTokens = estimateMixedTextTokens(
+      serializeLocalMarkdownMapRequest({
+        chunks: candidate,
+        shardId: createShardId(candidate),
+        snapshotId,
       }),
     );
     if (nextBytes > limits.maxShardBytes) {
@@ -267,23 +309,29 @@ export function planShards(
         `Planned chunk exceeds the shard byte limit: ${chunk.id}`,
       );
     }
-    if (INPUT_PROMPT_RESERVE_TOKENS + nextTokens > limits.maxShardTokens) {
-      throw new Error(
-        `Planned chunk exceeds the shard token limit: ${chunk.id}`,
-      );
-    }
     const addsDocument = !documents.has(chunk.documentId);
     if (
       current.length > 0 &&
       (currentBytes + nextBytes > limits.maxShardBytes ||
-        currentTokens + nextTokens > limits.maxShardTokens ||
+        candidateTokens > limits.maxShardTokens ||
         (addsDocument && documents.size >= limits.maxShardDocuments))
     ) {
       flush();
     }
+    const singletonTokens = estimateMixedTextTokens(
+      serializeLocalMarkdownMapRequest({
+        chunks: [chunk],
+        shardId: createShardId([chunk]),
+        snapshotId,
+      }),
+    );
+    if (singletonTokens > limits.maxShardTokens) {
+      throw new Error(
+        `Planned chunk exceeds the shard token limit: ${chunk.id}`,
+      );
+    }
     current.push(chunk);
     currentBytes += nextBytes;
-    currentTokens += nextTokens;
     documents.add(chunk.documentId);
   }
   flush();

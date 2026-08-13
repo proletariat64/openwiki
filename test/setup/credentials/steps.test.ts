@@ -94,6 +94,7 @@ const SPINE_BY_PROVIDER: Record<string, string[]> = {
     "model",
     "langsmith",
   ],
+  "kimi-code": ["provider", "api-key", "model", "langsmith"],
   openrouter: ["provider", "api-key", "model", "langsmith"],
   "openai-compatible": [
     "provider",
@@ -121,6 +122,7 @@ const MANAGED_KEYS = [
   "OPENAI_CHATGPT_EXPIRES_AT",
   getProviderApiKeyEnvKey("openai"),
   getProviderApiKeyEnvKey("openai-compatible"),
+  getProviderApiKeyEnvKey("kimi-code"),
   getProviderApiKeyEnvKey("bedrock"),
   getProviderSecretKeyEnvKey("bedrock"),
   getProviderRegionEnvKey("bedrock"),

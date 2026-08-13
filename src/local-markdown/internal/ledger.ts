@@ -34,6 +34,25 @@ export type LocalMarkdownLedger = {
     runId: string;
     shards: PlannedShard[];
   }) => void;
+  replaceShardWithChildren: (input: {
+    children: PlannedShard[];
+    compatibilityKey: string;
+    parentShardId: string;
+    planId: string;
+    runId: string;
+    snapshotId: string;
+    trigger:
+      | "context_length"
+      | "invalid_response"
+      | "overload"
+      | "timeout";
+  }) => void;
+  resolveAdaptiveShards: (input: {
+    compatibilityKey: string;
+    planId: string;
+    shards: PlannedShard[];
+    snapshotId: string;
+  }) => PlannedShard[];
   close: () => void;
   completeShard: (input: {
     attempts: number;
@@ -191,6 +210,30 @@ export async function openLedger(path: string): Promise<LocalMarkdownLedger> {
       paths_json TEXT NOT NULL,
       report_json TEXT NOT NULL,
       attempted_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS adaptive_splits (
+      plan_id TEXT NOT NULL,
+      snapshot_id TEXT NOT NULL,
+      compatibility_key TEXT NOT NULL,
+      parent_shard_id TEXT NOT NULL,
+      left_child_id TEXT NOT NULL,
+      right_child_id TEXT NOT NULL,
+      trigger TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (
+        plan_id, snapshot_id, compatibility_key, parent_shard_id
+      )
+    );
+    CREATE TABLE IF NOT EXISTS adaptive_split_chunks (
+      plan_id TEXT NOT NULL,
+      snapshot_id TEXT NOT NULL,
+      compatibility_key TEXT NOT NULL,
+      child_shard_id TEXT NOT NULL,
+      chunk_id TEXT NOT NULL,
+      position INTEGER NOT NULL,
+      PRIMARY KEY (
+        plan_id, snapshot_id, compatibility_key, child_shard_id, chunk_id
+      )
     );
     DROP INDEX IF EXISTS publication_success;
     CREATE INDEX IF NOT EXISTS publication_success
@@ -358,11 +401,133 @@ export async function openLedger(path: string): Promise<LocalMarkdownLedger> {
       updateShard.run("complete", null, input.runId, input.shard.id);
     },
   );
+  const replaceShardWithChildrenTransaction = database.transaction(
+    (input: {
+      children: PlannedShard[];
+      compatibilityKey: string;
+      parentShardId: string;
+      planId: string;
+      runId: string;
+      snapshotId: string;
+      trigger:
+        | "context_length"
+        | "invalid_response"
+        | "overload"
+        | "timeout";
+    }) => {
+      if (input.children.length !== 2) {
+        throw new Error("Adaptive shard replacement requires two children");
+      }
+      const [left, right] = input.children;
+      database
+        .prepare(
+          `INSERT INTO adaptive_splits(
+             plan_id, snapshot_id, compatibility_key, parent_shard_id,
+             left_child_id, right_child_id, trigger, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          input.planId,
+          input.snapshotId,
+          input.compatibilityKey,
+          input.parentShardId,
+          left.id,
+          right.id,
+          input.trigger,
+          new Date().toISOString(),
+        );
+      updateShard.run(
+        "replaced",
+        input.trigger,
+        input.runId,
+        input.parentShardId,
+      );
+      for (const child of input.children) {
+        insertShard.run(input.runId, child.id);
+        child.chunks.forEach((chunk, position) => {
+          insertShardChunk.run(input.runId, child.id, chunk.id, position);
+          database
+            .prepare(
+              `INSERT INTO adaptive_split_chunks(
+                 plan_id, snapshot_id, compatibility_key, child_shard_id,
+                 chunk_id, position
+               ) VALUES (?, ?, ?, ?, ?, ?)`,
+            )
+            .run(
+              input.planId,
+              input.snapshotId,
+              input.compatibilityKey,
+              child.id,
+              chunk.id,
+              position,
+            );
+        });
+      }
+    },
+  );
 
   return {
     beginRun: (input) => beginRunTransaction(input),
     close: () => database.close(),
     completeShard: (input) => completeShardTransaction(input),
+    replaceShardWithChildren: (input) =>
+      replaceShardWithChildrenTransaction(input),
+    resolveAdaptiveShards(input) {
+      const chunkById = new Map(
+        input.shards.flatMap((shard) =>
+          shard.chunks.map((chunk) => [chunk.id, chunk] as const),
+        ),
+      );
+      const splitRows = database
+        .prepare(
+          `SELECT parent_shard_id, left_child_id, right_child_id
+             FROM adaptive_splits
+            WHERE plan_id = ? AND snapshot_id = ? AND compatibility_key = ?`,
+        )
+        .all(input.planId, input.snapshotId, input.compatibilityKey) as Array<{
+        left_child_id: string;
+        parent_shard_id: string;
+        right_child_id: string;
+      }>;
+      const memberships = database
+        .prepare(
+          `SELECT child_shard_id, chunk_id, position
+             FROM adaptive_split_chunks
+            WHERE plan_id = ? AND snapshot_id = ? AND compatibility_key = ?
+            ORDER BY child_shard_id, position`,
+        )
+        .all(input.planId, input.snapshotId, input.compatibilityKey) as Array<{
+        child_shard_id: string;
+        chunk_id: string;
+        position: number;
+      }>;
+      const childMembership = new Map<string, PlannedShard["chunks"]>();
+      for (const membership of memberships) {
+        const chunk = chunkById.get(membership.chunk_id);
+        if (chunk === undefined) {
+          throw new Error("Adaptive split references an unknown plan chunk");
+        }
+        const childChunks =
+          childMembership.get(membership.child_shard_id) ?? [];
+        childChunks.push(chunk);
+        childMembership.set(membership.child_shard_id, childChunks);
+      }
+      const splits = new Map(
+        splitRows.map((row) => [row.parent_shard_id, row] as const),
+      );
+      const expand = (shard: PlannedShard): PlannedShard[] => {
+        const split = splits.get(shard.id);
+        if (split === undefined) return [shard];
+        return [split.left_child_id, split.right_child_id].flatMap((id) => {
+          const chunks = childMembership.get(id);
+          if (chunks === undefined || chunks.length === 0) {
+            throw new Error("Adaptive split has missing child membership");
+          }
+          return expand({ chunks, id });
+        });
+      };
+      return input.shards.flatMap(expand);
+    },
     findPublication(snapshotId, compatibilityKey) {
       const row = database
         .prepare(

@@ -139,6 +139,26 @@ describe("createModel gemini (AI Studio)", () => {
 });
 
 describe("createModel OpenAI-compatible transport selection", () => {
+  test("builds Kimi k3 on its fixed chat-completions endpoint", () => {
+    const previous = process.env.KIMI_API_TOKEN;
+    process.env.KIMI_API_TOKEN = "test-kimi-token";
+    try {
+      const model = createModel("kimi-code", "k3", 0) as ChatOpenAI & {
+        clientConfig?: { baseURL?: string };
+        useResponsesApi?: boolean;
+      };
+
+      expect(model).toBeInstanceOf(ChatOpenAI);
+      expect(modelName(model)).toBe("k3");
+      expect(model.clientConfig?.baseURL).toBe(
+        "https://api.kimi.com/coding/v1",
+      );
+      expect(model.useResponsesApi).toBe(false);
+    } finally {
+      restoreEnv("KIMI_API_TOKEN", previous);
+    }
+  });
+
   test("routes Copilot GPT-5 models through the Responses API", () => {
     const model = createModel("copilot", "gpt-5.5", 0) as {
       useResponsesApi?: boolean;

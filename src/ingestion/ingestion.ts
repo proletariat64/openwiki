@@ -39,6 +39,7 @@ import {
   type LocalMarkdownRunIntent,
 } from "../local-markdown/compiler.js";
 import { createLocalMarkdownModelAdapter } from "../local-markdown/model-adapter.js";
+import { getProviderContextWindowClass } from "../config/constants.js";
 
 const INGESTION_WINDOW_HOURS = 24;
 
@@ -280,6 +281,10 @@ async function runLocalMarkdownIngestion({
   });
   const compilerReport = await compileLocalMarkdown({
     adoptLegacy,
+    contextWindowClass: getProviderContextWindowClass(
+      configured.provider,
+      configured.modelId,
+    ),
     intent: localMarkdownIntent,
     model: createLocalMarkdownModelAdapter({
       identity: {

@@ -1,5 +1,8 @@
 import { describe, expect, test } from "vitest";
-import { isAuthError } from "../../src/platform/diagnostics.ts";
+import {
+  isAuthError,
+  sanitizeDiagnosticText,
+} from "../../src/platform/diagnostics.ts";
 
 describe("isAuthError", () => {
   test("classifies 401/403 status codes (number or string) as auth errors", () => {
@@ -39,5 +42,20 @@ describe("isAuthError", () => {
   test("matches the message case-insensitively", () => {
     expect(isAuthError(undefined, "UNAUTHORIZED")).toBe(true);
     expect(isAuthError(undefined, "Invalid API Key")).toBe(true);
+  });
+});
+
+describe("sanitizeDiagnosticText", () => {
+  test("redacts the configured Kimi token from provider diagnostics", () => {
+    const previous = process.env.KIMI_API_TOKEN;
+    process.env.KIMI_API_TOKEN = "test-kimi-token-value";
+    try {
+      expect(
+        sanitizeDiagnosticText("provider echoed test-kimi-token-value"),
+      ).toBe("provider echoed [REDACTED:KIMI_API_TOKEN]");
+    } finally {
+      if (previous === undefined) delete process.env.KIMI_API_TOKEN;
+      else process.env.KIMI_API_TOKEN = previous;
+    }
   });
 });

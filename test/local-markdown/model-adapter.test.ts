@@ -42,7 +42,7 @@ describe("createLocalMarkdownModelAdapter", () => {
 
     const mapped = await adapter.compileShard({
       chunks: [
-        { ...baseChunk, content: "a", id: "chunk-a" },
+        { ...baseChunk, content: 'a"\\\n', id: "chunk-a" },
         { ...baseChunk, content: "b", id: "chunk-b", index: 1 },
       ],
       shardId: "shard",
@@ -77,6 +77,64 @@ describe("createLocalMarkdownModelAdapter", () => {
       },
     ]);
     expect(mapInvoke).toHaveBeenCalledOnce();
+    const messages = mapInvoke.mock.calls[0]?.[0] as Array<{
+      content: string;
+      role: string;
+    }>;
+    expect(messages.map(({ role }) => role)).toEqual(["system", "user"]);
+    expect(messages[1]?.content).toContain(
+      `"content":${JSON.stringify('a"\\\n')}`,
+    );
     expect(reduceInvoke).toHaveBeenCalledOnce();
+  });
+
+  test("bounds map and reduction model calls with an internal timeout signal", async () => {
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
+    const mapInvoke = vi.fn().mockResolvedValue({ receipts: [] });
+    const reduceInvoke = vi.fn().mockResolvedValue({ pages: [] });
+    const withStructuredOutput = vi
+      .fn()
+      .mockReturnValueOnce({ invoke: mapInvoke })
+      .mockReturnValueOnce({ invoke: reduceInvoke });
+    const adapter = createLocalMarkdownModelAdapter({
+      identity: { model: "test-model", provider: "test-provider" },
+      model: { withStructuredOutput } as unknown as BaseChatModel,
+    });
+    const mapController = new AbortController();
+    const reduceController = new AbortController();
+
+    await adapter.compileShard({
+      chunks: [],
+      shardId: "shard",
+      signal: mapController.signal,
+      snapshotId: "snapshot",
+    });
+    await adapter.reduce({
+      artifacts: [],
+      batchId: "batch",
+      level: 1,
+      signal: reduceController.signal,
+      snapshotId: "snapshot",
+    });
+
+    const mapOptions = mapInvoke.mock.calls[0]?.[1] as
+      | { signal?: AbortSignal }
+      | undefined;
+    const reduceOptions = reduceInvoke.mock.calls[0]?.[1] as
+      | { signal?: AbortSignal }
+      | undefined;
+    const mapSignal = mapOptions?.signal;
+    const reduceSignal = reduceOptions?.signal;
+    expect(mapSignal).toBeInstanceOf(AbortSignal);
+    expect(reduceSignal).toBeInstanceOf(AbortSignal);
+    expect(mapSignal?.aborted).toBe(false);
+    expect(reduceSignal?.aborted).toBe(false);
+    expect(timeoutSpy).toHaveBeenNthCalledWith(1, 20 * 60 * 1_000);
+    expect(timeoutSpy).toHaveBeenNthCalledWith(2, 20 * 60 * 1_000);
+    mapController.abort();
+    reduceController.abort();
+    expect(mapSignal?.aborted).toBe(true);
+    expect(reduceSignal?.aborted).toBe(true);
+    timeoutSpy.mockRestore();
   });
 });

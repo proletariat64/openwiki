@@ -9,6 +9,7 @@ import type {
   LocalMarkdownCompileRequest,
   LocalMarkdownSourceReference,
 } from "../types.js";
+import { sanitizeDiagnosticText } from "../../platform/diagnostics.js";
 import { assertIndependentRoots } from "./boundaries.js";
 import {
   createCompatibilityKey,
@@ -21,7 +22,7 @@ import {
   verifySource,
   verifyTree,
 } from "./manifest.js";
-import type { PlannedShard } from "./planner.js";
+import { createShardId, type PlannedShard } from "./planner.js";
 import { resolveCompilationPlan } from "./plan-state.js";
 import {
   isPublicationCurrent,
@@ -42,11 +43,15 @@ import {
 import {
   classifyModelError,
   RetryExhaustedError,
-  withRetries,
+  withAdaptiveShardRetries,
 } from "./retry.js";
 import { acquireRunLock } from "./run-lock.js";
 
 const SOURCE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/u;
+
+class InvalidModelResponseError extends Error {
+  override readonly name = "InvalidModelResponseError";
+}
 
 function assertSourceId(sourceId: string): void {
   if (!SOURCE_ID_PATTERN.test(sourceId)) {
@@ -64,18 +69,18 @@ function validateReceipts(
   const actual = new Set<string>();
   for (const receipt of receipts) {
     if (!expected.has(receipt.chunkId)) {
-      throw new Error(
+      throw new InvalidModelResponseError(
         `Model returned an unexpected chunk receipt: ${receipt.chunkId}`,
       );
     }
     if (actual.has(receipt.chunkId)) {
-      throw new Error(
+      throw new InvalidModelResponseError(
         `Model returned a duplicate chunk receipt: ${receipt.chunkId}`,
       );
     }
     actual.add(receipt.chunkId);
     if (receipt.status === "contributed" && !receipt.artifacts?.length) {
-      throw new Error(
+      throw new InvalidModelResponseError(
         `Contributed chunk has no durable artifact: ${receipt.chunkId}`,
       );
     }
@@ -83,18 +88,18 @@ function validateReceipts(
       (receipt.status === "failed" || receipt.status === "no-content") &&
       !receipt.reason?.trim()
     ) {
-      throw new Error(
+      throw new InvalidModelResponseError(
         `${receipt.status} chunk has no terminal reason: ${receipt.chunkId}`,
       );
     }
     if (receipt.status !== "contributed" && receipt.artifacts?.length) {
-      throw new Error(
+      throw new InvalidModelResponseError(
         `${receipt.status} chunk returned unexpected artifacts: ${receipt.chunkId}`,
       );
     }
   }
   if (actual.size !== expected.size) {
-    throw new Error(
+    throw new InvalidModelResponseError(
       `Model returned ${String(actual.size)} receipts for ${String(expected.size)} planned chunks`,
     );
   }
@@ -202,15 +207,23 @@ export async function compileLocalMarkdown(
       request,
       snapshotRoot,
     });
-    const { chunks, limits, shards } = resolvedPlan.plan;
+    const { chunks, limits, planId } = resolvedPlan.plan;
+    const shards = ledger.resolveAdaptiveShards({
+      compatibilityKey,
+      planId,
+      shards: resolvedPlan.plan.shards,
+      snapshotId: manifest.snapshotId,
+    });
     await writeJsonAtomic(
       join(stateDirectory, "manifests", `${manifest.snapshotId}.json`),
       manifest,
     );
-    await writeJsonAtomic(
-      join(stateDirectory, "plans", `${manifest.snapshotId}.json`),
-      resolvedPlan.persisted,
-    );
+    if (resolvedPlan.shouldPersist) {
+      await writeJsonAtomic(
+        join(stateDirectory, "plans", `${manifest.snapshotId}.json`),
+        resolvedPlan.persisted,
+      );
+    }
 
     ledger.beginRun({ limits, manifest, runId, shards });
     const receipts = new Map<string, LocalMarkdownChunkReceipt>();
@@ -305,7 +318,9 @@ export async function compileLocalMarkdown(
     }
 
     let cancelled = request.signal?.aborted ?? false;
-    for (const shard of shards) {
+    const shardQueue = [...shards];
+    while (shardQueue.length > 0) {
+      const shard = shardQueue.shift()!;
       if (request.signal?.aborted) {
         cancelled = true;
         break;
@@ -322,7 +337,8 @@ export async function compileLocalMarkdown(
       let shardAttempts = 0;
       let shardErrorClass: string | undefined;
       try {
-        const result = await withRetries({
+        const result = await withAdaptiveShardRetries({
+          chunkCount: pendingChunks.length,
           limits,
           onAttempt: () => {
             counters.mapCalls += 1;
@@ -333,17 +349,45 @@ export async function compileLocalMarkdown(
               phase: "map",
             });
           },
-          operation: () =>
-            request.model.compileShard({
+          operation: async () => {
+            const result = await request.model.compileShard({
               chunks: pendingChunks,
               shardId: shard.id,
               signal: undefined,
               snapshotId: manifest.snapshotId,
-            }),
+            });
+            validateReceipts(pendingShard, result.receipts);
+            return result;
+          },
           signal: request.signal,
         });
+        if ("trigger" in result) {
+          const middle = Math.ceil(pendingChunks.length / 2);
+          const childChunks = [
+            pendingChunks.slice(0, middle),
+            pendingChunks.slice(middle),
+          ];
+          const children = childChunks.map((child) => ({
+            chunks: child,
+            id: createShardId(child),
+          }));
+          ledger.replaceShardWithChildren({
+            children,
+            compatibilityKey,
+            parentShardId: shard.id,
+            planId,
+            runId,
+            snapshotId: manifest.snapshotId,
+            trigger: result.trigger,
+          });
+          request.onProgress?.({
+            message: `Split shard ${shard.id} after ${result.trigger}`,
+            phase: "map",
+          });
+          shardQueue.unshift(...children);
+          continue;
+        }
         shardAttempts = result.attempts;
-        validateReceipts(pendingShard, result.value.receipts);
         modelReceipts = attachSourceReferences(
           pendingChunks,
           result.value.receipts,
@@ -360,9 +404,12 @@ export async function compileLocalMarkdown(
           error instanceof RetryExhaustedError
             ? error.errorClass
             : classifyModelError(error);
+        const errorDetail = sanitizeDiagnosticText(
+          error instanceof Error ? error.message : String(error),
+        );
         modelReceipts = pendingChunks.map((chunk) => ({
           chunkId: chunk.id,
-          reason: `Model shard failed after ${String(shardAttempts)} attempt(s) (${shardErrorClass})`,
+          reason: `Model shard failed after ${String(shardAttempts)} attempt(s) (${shardErrorClass}): ${errorDetail}`,
           status: "failed",
         }));
       }

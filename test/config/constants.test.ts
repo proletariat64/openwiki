@@ -10,6 +10,7 @@ import {
   getMissingProviderEnvKey,
   getProviderApiKeyEnvKey,
   getProviderAuthMethod,
+  getProviderContextWindowClass,
   getProviderModelOptions,
   getProviderRegionEnvKey,
   FIREWORKS_BASE_URL_ENV_KEY,
@@ -108,6 +109,7 @@ describe("normalizeProvider / isValidProvider", () => {
     expect(isValidProvider("nvidia")).toBe(true);
     expect(isValidProvider("gemini")).toBe(true);
     expect(isValidProvider("gemini-enterprise")).toBe(true);
+    expect(isValidProvider("kimi-code")).toBe(true);
     expect(isValidProvider("nope")).toBe(false);
   });
 });
@@ -359,6 +361,19 @@ describe("isValidProviderBaseUrl", () => {
 });
 
 describe("getProviderModelOptions", () => {
+  test("configures Kimi Code with its native model and context class", () => {
+    expect(getProviderModelOptions("kimi-code")).toEqual([
+      { contextWindowClass: "1m", id: "k3", label: "Kimi K3" },
+    ]);
+    expect(getProviderApiKeyEnvKey("kimi-code")).toBe("KIMI_API_TOKEN");
+    expect(resolveProviderBaseUrl("kimi-code")).toBe(
+      "https://api.kimi.com/coding/v1",
+    );
+    expect(getProviderContextWindowClass("kimi-code", "k3")).toBe("1m");
+    expect(getProviderContextWindowClass("openai", "gpt-5.6-terra")).toBe(
+      "200k",
+    );
+  });
   test("returns OpenAI models in display order", () => {
     expect(getProviderModelOptions("openai")).toEqual([
       { id: "gpt-5.6-terra", label: "5.6 Terra" },
