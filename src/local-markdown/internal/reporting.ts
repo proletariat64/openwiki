@@ -133,6 +133,13 @@ export async function finishRun(
   report: LocalMarkdownCompileReport,
 ): Promise<LocalMarkdownCompileReport> {
   ledger.finishRun(report.runId, report);
+  return await writeRunReport(stateDirectory, report);
+}
+
+export async function writeRunReport(
+  stateDirectory: string,
+  report: LocalMarkdownCompileReport,
+): Promise<LocalMarkdownCompileReport> {
   await mkdir(join(stateDirectory, "reports"), { recursive: true });
   await writeJsonAtomic(
     join(stateDirectory, "reports", `${report.runId}.json`),

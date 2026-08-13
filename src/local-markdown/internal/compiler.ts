@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type {
-  LocalMarkdownArtifact,
   LocalMarkdownChunk,
   LocalMarkdownChunkReceipt,
   LocalMarkdownCompileError,
@@ -30,7 +29,7 @@ import {
   publishArtifacts,
   SourceChangedDuringPublicationError,
 } from "./publication.js";
-import { reduceArtifacts } from "./reduction.js";
+import { reduceArtifacts, type ReductionResult } from "./reduction.js";
 import {
   compileError,
   createReport,
@@ -39,19 +38,17 @@ import {
   pruneAfterSuccess,
   type CompileCounters,
   writeJsonAtomic,
+  writeRunReport,
 } from "./reporting.js";
 import {
   classifyModelError,
+  InvalidModelResponseError,
   RetryExhaustedError,
   withAdaptiveShardRetries,
 } from "./retry.js";
 import { acquireRunLock } from "./run-lock.js";
 
 const SOURCE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/u;
-
-class InvalidModelResponseError extends Error {
-  override readonly name = "InvalidModelResponseError";
-}
 
 function assertSourceId(sourceId: string): void {
   if (!SOURCE_ID_PATTERN.test(sourceId)) {
@@ -289,7 +286,7 @@ export async function compileLocalMarkdown(
         status: finalChanges.length === 0 ? "complete" : "failed",
       });
       if (report.status === "complete") {
-        ledger.recordPublication({
+        ledger.finalizePublicationAndRun({
           compatibilityKey,
           report,
           runId,
@@ -300,7 +297,10 @@ export async function compileLocalMarkdown(
           ),
         });
       }
-      const finished = await finishRun(ledger, stateDirectory, report);
+      const finished =
+        report.status === "complete"
+          ? await writeRunReport(stateDirectory, report)
+          : await finishRun(ledger, stateDirectory, report);
       if (report.status === "complete") {
         await pruneAfterSuccess(
           {
@@ -487,19 +487,27 @@ export async function compileLocalMarkdown(
     }
 
     request.onProgress?.({ phase: "reduction" });
-    let artifacts: LocalMarkdownArtifact[];
+    let reduction: ReductionResult;
     try {
-      artifacts = await reduceArtifacts({
-        artifacts: [...receipts.values()].flatMap((receipt) =>
-          receipt.status === "contributed" ? (receipt.artifacts ?? []) : [],
-        ),
+      reduction = await reduceArtifacts({
+        artifacts: chunks.flatMap((chunk) => {
+          const receipt = receipts.get(chunk.id);
+          return receipt?.status === "contributed"
+            ? (receipt.artifacts ?? [])
+            : [];
+        }),
+        compatibilityKey,
         counters,
+        ledger,
         limits,
+        planId,
         request,
+        runId,
         snapshotId: manifest.snapshotId,
       });
     } catch (error) {
-      const cancelledDuringReduction = request.signal?.aborted === true;
+      const cancelledDuringReduction =
+        error instanceof DOMException && error.name === "AbortError";
       const errors = [
         cancelledDuringReduction
           ? {
@@ -560,7 +568,7 @@ export async function compileLocalMarkdown(
       request.onProgress?.({ phase: "publication" });
       publishedPaths = await publishArtifacts({
         adoptLegacy: request.adoptLegacy,
-        artifacts,
+        artifacts: reduction.artifacts,
         compatibilityKey,
         runId,
         snapshotId: manifest.snapshotId,
@@ -569,6 +577,9 @@ export async function compileLocalMarkdown(
         wikiRoot: request.wikiRoot,
       });
     } catch (error) {
+      if (!(error instanceof SourceChangedDuringPublicationError)) {
+        reduction.invalidateAfterPublicationFailure();
+      }
       const errors = [
         compileError(
           "publication",
@@ -606,14 +617,14 @@ export async function compileLocalMarkdown(
       runId,
       status: "complete",
     });
-    ledger.recordPublication({
+    ledger.finalizePublicationAndRun({
       compatibilityKey,
       report,
       runId,
       snapshotId: manifest.snapshotId,
       targetPath: managedPublicationRoot(request.wikiRoot, request.sourceId),
     });
-    const finished = await finishRun(ledger, stateDirectory, report);
+    const finished = await writeRunReport(stateDirectory, report);
     await pruneAfterSuccess(
       {
         compatibilityKey,

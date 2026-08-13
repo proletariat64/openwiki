@@ -1,5 +1,45 @@
 import type { ResolvedPlannerLimits } from "./planner.js";
 
+export class InvalidModelResponseError extends Error {
+  override readonly name = "InvalidModelResponseError";
+
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+  }
+}
+
+export type KnownStructuredOutputError =
+  | {
+      issues: readonly unknown[];
+      name: "ZodError";
+    }
+  | {
+      lc_error_code: "OUTPUT_PARSING_FAILURE";
+    };
+
+export function isKnownStructuredOutputError(error: unknown): boolean {
+  return collectErrorRecords(error).some(
+    ({ issues, lcErrorCode, name }) =>
+      lcErrorCode === "OUTPUT_PARSING_FAILURE" ||
+      (name === "ZodError" && Array.isArray(issues)),
+  );
+}
+
+export function asInvalidModelResponseError(error: unknown): unknown {
+  if (
+    collectErrorRecords(error).some(
+      ({ name }) => name === "InvalidModelResponseError",
+    ) ||
+    !isKnownStructuredOutputError(error)
+  ) {
+    return error;
+  }
+  return new InvalidModelResponseError(
+    "Model returned invalid structured output",
+    { cause: error },
+  );
+}
+
 export class RetryExhaustedError extends Error {
   readonly attempts: number;
   readonly errorClass: string;
@@ -58,11 +98,12 @@ async function withRetryPolicy<T, R>(input: {
       if (
         isNonRetryable(error) ||
         (attempt >= input.limits.retryAttempts &&
-          decision?.retryPastLimit !== true) ||
-        input.signal?.aborted
+          decision?.retryPastLimit !== true &&
+          !input.signal?.aborted)
       ) {
         break;
       }
+      if (input.signal?.aborted) continue;
       const delayMs = retryDelay(input.limits.retryBaseDelayMs, attempt);
       input.onRetry?.({ attempt, delayMs, errorClass });
       await waitForRetry(delayMs, input.signal);
@@ -89,7 +130,76 @@ export async function withRetries<T>(input: {
   return result;
 }
 
-export async function withAdaptiveShardRetries<T>(input: {
+export type AdaptiveRetryTrigger =
+  "context_length" | "invalid_response" | "overload" | "timeout";
+
+type AdaptiveRetryInput<T> = {
+  itemCount: number;
+  limits: Pick<ResolvedPlannerLimits, "retryAttempts" | "retryBaseDelayMs">;
+  onAttempt: (attempt: number) => void;
+  onRetry?: (input: {
+    attempt: number;
+    delayMs: number;
+    errorClass: string;
+  }) => void;
+  operation: () => Promise<T>;
+  signal?: AbortSignal;
+};
+
+export async function withAdaptiveBatchRetries<T>(
+  input: AdaptiveRetryInput<T>,
+): Promise<
+  | RetryResult<T>
+  | {
+      attempts: number;
+      trigger: AdaptiveRetryTrigger;
+    }
+> {
+  let adjacentOverloads = 0;
+  let adjacentTimeouts = 0;
+  const result = await withRetryPolicy<T, AdaptiveRetryTrigger>({
+    ...input,
+    decideError: ({ attempt, errorClass }) => {
+      if (input.itemCount > 1 && errorClass === "context_length") {
+        return { resolution: "context_length" };
+      }
+      if (
+        input.itemCount > 1 &&
+        errorClass === "invalid_response" &&
+        attempt >= input.limits.retryAttempts
+      ) {
+        return { resolution: "invalid_response" };
+      }
+      if (errorClass === "overload") {
+        adjacentOverloads += 1;
+        adjacentTimeouts = 0;
+        if (input.itemCount > 1 && adjacentOverloads === 2) {
+          return { resolution: "overload" };
+        }
+      } else {
+        adjacentOverloads = 0;
+      }
+      if (errorClass === "timeout") {
+        adjacentTimeouts += 1;
+        if (input.itemCount > 1 && adjacentTimeouts === 2) {
+          return { resolution: "timeout" };
+        }
+      } else {
+        adjacentTimeouts = 0;
+      }
+      return {
+        retryPastLimit:
+          input.itemCount > 1 &&
+          (adjacentOverloads === 1 || adjacentTimeouts === 1),
+      };
+    },
+  });
+  return "resolution" in result
+    ? { attempts: result.attempts, trigger: result.resolution }
+    : result;
+}
+
+export function withAdaptiveShardRetries<T>(input: {
   chunkCount: number;
   limits: Pick<ResolvedPlannerLimits, "retryAttempts" | "retryBaseDelayMs">;
   onAttempt: (attempt: number) => void;
@@ -100,64 +210,20 @@ export async function withAdaptiveShardRetries<T>(input: {
   }) => void;
   operation: () => Promise<T>;
   signal?: AbortSignal;
-}): Promise<
-  | RetryResult<T>
-  | {
-      attempts: number;
-      trigger:
-        | "context_length"
-        | "invalid_response"
-        | "overload"
-        | "timeout";
-    }
-> {
-  let adjacentOverloads = 0;
-  let adjacentTimeouts = 0;
-  const result = await withRetryPolicy<
-    T,
-    "context_length" | "invalid_response" | "overload" | "timeout"
-  >({
-    ...input,
-    decideError: ({ attempt, errorClass }) => {
-      if (input.chunkCount > 1 && errorClass === "context_length") {
-        return { resolution: "context_length" };
-      }
-      if (
-        input.chunkCount > 1 &&
-        errorClass === "invalid_response" &&
-        attempt >= input.limits.retryAttempts
-      ) {
-        return { resolution: "invalid_response" };
-      }
-      if (errorClass === "overload") {
-        adjacentOverloads += 1;
-        adjacentTimeouts = 0;
-        if (input.chunkCount > 1 && adjacentOverloads === 2) {
-          return { resolution: "overload" };
-        }
-      } else {
-        adjacentOverloads = 0;
-      }
-      if (errorClass === "timeout") {
-        adjacentTimeouts += 1;
-        if (input.chunkCount > 1 && adjacentTimeouts === 2) {
-          return { resolution: "timeout" };
-        }
-      } else {
-        adjacentTimeouts = 0;
-      }
-      return {
-        retryPastLimit: adjacentOverloads === 1 || adjacentTimeouts === 1,
-      };
-    },
+}): ReturnType<typeof withAdaptiveBatchRetries<T>> {
+  const { chunkCount, ...rest } = input;
+  return withAdaptiveBatchRetries({
+    ...rest,
+    itemCount: chunkCount,
   });
-  return "resolution" in result
-    ? { attempts: result.attempts, trigger: result.resolution }
-    : result;
 }
 
 export function classifyModelError(error: unknown): string {
   const records = collectErrorRecords(error);
+  const explicitClass = records.find(({ errorClass }) =>
+    NORMALIZED_MODEL_ERROR_CLASSES.has(errorClass ?? ""),
+  )?.errorClass;
+  if (explicitClass !== undefined) return explicitClass;
   if (
     records.some(
       ({ code, message, type }) =>
@@ -190,37 +256,64 @@ export function classifyModelError(error: unknown): string {
   ) {
     return "overload";
   }
-  const record = records[0] ?? {};
-  if (record.name === "InvalidModelResponseError") {
+  if (records.some(({ name }) => name === "InvalidModelResponseError")) {
     return "invalid_response";
   }
-  if (record.status === 401 || record.status === 403) return "authentication";
-  if (record.status === 429) return "rate_limit";
-  if (typeof record.status === "number" && record.status >= 500) {
+  if (records.some(({ status }) => status === 401 || status === 403)) {
+    return "authentication";
+  }
+  if (records.some(({ status }) => status === 429)) return "rate_limit";
+  if (
+    records.some(({ status }) => typeof status === "number" && status >= 500)
+  ) {
     return "provider_server";
   }
   if (
-    record.name === "AbortError" ||
-    record.name === "TimeoutError" ||
-    record.code === "etimedout"
+    records.some(
+      ({ code, name }) =>
+        name === "AbortError" ||
+        name === "TimeoutError" ||
+        code === "etimedout",
+    )
   ) {
     return "timeout";
   }
   if (
-    ["econnreset", "econnrefused", "epipe", "enetunreach"].includes(
-      record.code ?? "",
+    records.some(({ code }) =>
+      ["econnreset", "econnrefused", "epipe", "enetunreach"].includes(
+        code ?? "",
+      ),
     )
   ) {
     return "transport";
   }
-  if (["eacces", "enospc"].includes(record.code ?? "")) {
+  if (records.some(({ code }) => ["eacces", "enospc"].includes(code ?? ""))) {
     return "filesystem";
   }
   return "model_error";
 }
 
+const NORMALIZED_MODEL_ERROR_CLASSES = new Set([
+  "authentication",
+  "context_length",
+  "filesystem",
+  "invalid_response",
+  "ledger_schema_incompatible",
+  "model_error",
+  "overload",
+  "provider_server",
+  "rate_limit",
+  "reduction_checkpoint_corrupt",
+  "reduction_finalization",
+  "timeout",
+  "transport",
+]);
+
 function collectErrorRecords(error: unknown): Array<{
   code?: string;
+  errorClass?: string;
+  issues?: unknown;
+  lcErrorCode?: string;
   message?: string;
   name?: string;
   status?: number;
@@ -228,6 +321,9 @@ function collectErrorRecords(error: unknown): Array<{
 }> {
   const records: Array<{
     code?: string;
+    errorClass?: string;
+    issues?: unknown;
+    lcErrorCode?: string;
     message?: string;
     name?: string;
     status?: number;
@@ -240,6 +336,13 @@ function collectErrorRecords(error: unknown): Array<{
     const item = value as Record<string, unknown>;
     records.push({
       code: typeof item.code === "string" ? item.code.toLowerCase() : undefined,
+      errorClass:
+        typeof item.errorClass === "string"
+          ? item.errorClass.toLowerCase()
+          : undefined,
+      issues: item.issues,
+      lcErrorCode:
+        typeof item.lc_error_code === "string" ? item.lc_error_code : undefined,
       message: typeof item.message === "string" ? item.message : undefined,
       name: typeof item.name === "string" ? item.name : undefined,
       status:
