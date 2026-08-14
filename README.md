@@ -116,6 +116,11 @@ an explicit migration request for an existing unmanaged source namespace. The
 compiler never moves a live directory non-atomically: it leaves that directory
 unchanged and reports that an offline migration is required.
 
+Reduce remains sequential by default. Set `REDUCE_MAX_CONCURRENCY` to a positive
+integer such as `4` to process independent batches at the same Reduce level in
+parallel. Completed batches are still checkpointed individually, output order
+remains deterministic, and a later run resumes only unfinished batches.
+
 <details>
 <summary><b>Connector details and OAuth</b></summary>
 

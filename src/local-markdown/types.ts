@@ -127,6 +127,7 @@ export type LocalMarkdownCompileRequest = {
   limits?: LocalMarkdownCompilerLimits;
   model: LocalMarkdownModelAdapter;
   onProgress?: (event: LocalMarkdownCompileProgress) => void;
+  reduceMaxConcurrency?: number;
   signal?: AbortSignal;
   sourceId: string;
   sourceRoot: string;

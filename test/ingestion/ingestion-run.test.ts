@@ -190,6 +190,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.clearAllMocks();
+  delete process.env.REDUCE_MAX_CONCURRENCY;
 });
 
 describe("runOpenWikiIngestion", () => {
@@ -242,6 +243,25 @@ describe("runOpenWikiIngestion", () => {
 
     expect(compileLocalMarkdown).toHaveBeenCalledWith(
       expect.objectContaining({ contextWindowClass: "1m" }),
+    );
+  });
+
+  test("propagates bounded Reduce concurrency from the environment", async () => {
+    process.env.REDUCE_MAX_CONCURRENCY = "4";
+    const connector = makeConnector("local-markdown");
+    const source = makeSourceInstance({
+      connectorConfig: { path: "/home/user/docs/knowledge-base" },
+      connectorId: "local-markdown",
+      id: "local-docs",
+    });
+    primeRun(makeConfig([source]), {
+      ["local-markdown" as ConnectorId]: connector,
+    });
+
+    await runOpenWikiIngestion(undefined, { target: "local-markdown" });
+
+    expect(compileLocalMarkdown).toHaveBeenCalledWith(
+      expect.objectContaining({ reduceMaxConcurrency: 4 }),
     );
   });
 

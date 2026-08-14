@@ -253,6 +253,46 @@ type CompletedBatch = {
   frontier: ReductionFrontierDescriptor[];
 };
 
+async function mapInStableOrder<T, Result>(input: {
+  items: T[];
+  maxConcurrency: number;
+  operation: (item: T, index: number) => Promise<Result>;
+}): Promise<Result[]> {
+  if (!Number.isSafeInteger(input.maxConcurrency) || input.maxConcurrency < 1) {
+    throw new Error("Reduce max concurrency must be a positive integer");
+  }
+  const results = new Array<Result>(input.items.length);
+  let nextIndex = 0;
+  let failed = false;
+  let firstError: unknown;
+  const worker = async (): Promise<void> => {
+    while (!failed) {
+      const index = nextIndex;
+      if (index >= input.items.length) return;
+      nextIndex += 1;
+      try {
+        results[index] = await input.operation(input.items[index], index);
+      } catch (error) {
+        if (!failed) {
+          failed = true;
+          firstError = error;
+        }
+      }
+    }
+  };
+  await Promise.all(
+    Array.from(
+      { length: Math.min(input.maxConcurrency, input.items.length) },
+      () => worker(),
+    ),
+  );
+  if (failed) {
+    if (firstError instanceof Error) throw firstError;
+    throw new Error("Reduce batch failed", { cause: firstError });
+  }
+  return results;
+}
+
 export async function reduceArtifacts(input: {
   artifacts: LocalMarkdownArtifact[];
   compatibilityKey: string;
@@ -553,6 +593,7 @@ export async function reduceArtifacts(input: {
     );
   }
   let level = job.currentLevel;
+  const maxConcurrency = input.request.reduceMaxConcurrency ?? 1;
   if (job.status === "complete") {
     const completed: CompletedBatch[] = [];
     for (const [batchIndex, artifacts] of partitionArtifacts(
@@ -587,16 +628,16 @@ export async function reduceArtifacts(input: {
   }
   for (; level < 12; level += 1) {
     const batches = partitionArtifacts(current, input.limits);
-    const completed: CompletedBatch[] = [];
-    for (const [batchIndex, artifacts] of batches.entries()) {
-      completed.push(
-        await processBatch(
+    const completed = await mapInStableOrder({
+      items: batches,
+      maxConcurrency,
+      operation: (artifacts, batchIndex) =>
+        processBatch(
           artifacts,
           level,
           `${String(level)}-${String(batchIndex)}`,
         ),
-      );
-    }
+    });
     const reduced = completed.flatMap((item) => item.artifacts);
     const frontier = completed.flatMap((item) => item.frontier);
     const reducedJson = artifactsJson(reduced);

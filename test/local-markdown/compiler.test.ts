@@ -1641,7 +1641,8 @@ describe("compileLocalMarkdown", () => {
     ],
     [
       "adjacent-timeouts",
-      () => Object.assign(new Error("request timed out"), { name: "TimeoutError" }),
+      () =>
+        Object.assign(new Error("request timed out"), { name: "TimeoutError" }),
       "timeout",
     ],
   ])(
@@ -2307,5 +2308,75 @@ describe("compileLocalMarkdown", () => {
     expect(reduceInputs.length).toBeGreaterThan(3);
     expect(reduceInputs.every((count) => count <= 2)).toBe(true);
     expect(report.counts.reduceCalls).toBe(reduceInputs.length);
+  });
+
+  test("bounds parallel Reduce calls while preserving deterministic level order", async () => {
+    const root = await mkdtemp(join(tmpdir(), "openwiki-local-markdown-"));
+    const sourceRoot = join(root, "source");
+    await mkdir(sourceRoot, { recursive: true });
+    for (const name of [
+      "a.md",
+      "b.md",
+      "c.md",
+      "d.md",
+      "e.md",
+      "f.md",
+      "g.md",
+      "h.md",
+    ]) {
+      await writeFile(join(sourceRoot, name), `# ${name}\n`, "utf8");
+    }
+
+    let activeLevelZero = 0;
+    let maxActiveLevelZero = 0;
+    const levelOneInputs = new Map<string, string[]>();
+    const model = createFakeModel([]);
+    model.reduce = async (input) => {
+      if (input.level === 0) {
+        activeLevelZero += 1;
+        maxActiveLevelZero = Math.max(maxActiveLevelZero, activeLevelZero);
+        const index = Number(input.batchId.slice("0-".length));
+        await new Promise((resolve) => setTimeout(resolve, (4 - index) * 10));
+        activeLevelZero -= 1;
+      } else if (input.level === 1) {
+        levelOneInputs.set(
+          input.batchId,
+          input.artifacts.map((artifact) => artifact.path),
+        );
+      }
+      return {
+        artifacts: [
+          {
+            content: `# Reduced ${input.batchId}\n`,
+            path: `reduced/${input.batchId}.md`,
+          },
+        ],
+      };
+    };
+
+    const report = await compileLocalMarkdown({
+      limits: {
+        maxReduceArtifacts: 2,
+        maxReduceBytes: 1_000,
+        maxShardDocuments: 1,
+      },
+      model,
+      reduceMaxConcurrency: 4,
+      sourceId: "parallel-reduction",
+      sourceRoot,
+      stateRoot: join(root, "state"),
+      wikiRoot: join(root, "wiki"),
+    });
+
+    expect(report.status).toBe("complete");
+    expect(maxActiveLevelZero).toBe(4);
+    expect(levelOneInputs.get("1-0")).toEqual([
+      "reduced/0-0.md",
+      "reduced/0-1.md",
+    ]);
+    expect(levelOneInputs.get("1-1")).toEqual([
+      "reduced/0-2.md",
+      "reduced/0-3.md",
+    ]);
   });
 });

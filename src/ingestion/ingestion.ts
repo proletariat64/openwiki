@@ -39,7 +39,10 @@ import {
   type LocalMarkdownRunIntent,
 } from "../local-markdown/compiler.js";
 import { createLocalMarkdownModelAdapter } from "../local-markdown/model-adapter.js";
-import { getProviderContextWindowClass } from "../config/constants.js";
+import {
+  getProviderContextWindowClass,
+  resolveReduceMaxConcurrency,
+} from "../config/constants.js";
 
 const INGESTION_WINDOW_HOURS = 24;
 
@@ -300,6 +303,7 @@ async function runLocalMarkdownIngestion({
           : ` ${String(progress.completed)}/${String(progress.total)}`;
       emitText(emit, `Local Markdown ${progress.phase}${counts}\n`);
     },
+    reduceMaxConcurrency: resolveReduceMaxConcurrency(),
     signal,
     sourceId: sourceConfig.id,
     sourceRoot,

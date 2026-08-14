@@ -172,6 +172,159 @@ describe("checkpointed Local Markdown reduction", () => {
     expect(unchangedCalls).toEqual([]);
   });
 
+  test("keeps successful parallel batches durable when a sibling fails", async () => {
+    const roots = await fixture();
+    for (const name of ["f.md", "g.md", "h.md"]) {
+      await writeFile(
+        join(roots.sourceRoot, name),
+        `# ${name}\n\nEvidence.\n`,
+        "utf8",
+      );
+    }
+    const limits = {
+      maxReduceArtifacts: 2,
+      maxReduceBytes: 10_000,
+      maxReduceTokens: 10_000,
+      maxShardDocuments: 1,
+      retryAttempts: 1,
+    };
+    const firstCalls: string[] = [];
+    const failed = await compileLocalMarkdown({
+      ...roots,
+      limits,
+      model: recordingModel({
+        calls: firstCalls,
+        reduce(batch) {
+          if (batch.level === 0 && batch.batchId === "0-1") {
+            return Promise.reject(
+              Object.assign(new Error("credentials rejected"), { status: 401 }),
+            );
+          }
+          return Promise.resolve({
+            artifacts: [
+              {
+                content: `# Reduced ${batch.batchId}\n`,
+                path: `reduced/${batch.level}-${batch.batchId}.md`,
+              },
+            ],
+          });
+        },
+      }),
+      reduceMaxConcurrency: 4,
+      sourceId: "parallel-reduce-failure",
+    });
+
+    expect(failed.status).toBe("failed");
+    expect(failed.errors).toContainEqual(
+      expect.objectContaining({
+        errorClass: "authentication",
+        phase: "reduction",
+      }),
+    );
+    expect(firstCalls.filter((call) => call.startsWith("reduce:0:"))).toEqual([
+      "reduce:0:0-0",
+      "reduce:0:0-1",
+      "reduce:0:0-2",
+      "reduce:0:0-3",
+    ]);
+
+    const resumedCalls: string[] = [];
+    const resumed = await compileLocalMarkdown({
+      ...roots,
+      limits,
+      model: recordingModel({ calls: resumedCalls }),
+      reduceMaxConcurrency: 4,
+      sourceId: "parallel-reduce-failure",
+    });
+
+    expect(resumed.status).toBe("complete");
+    expect(resumed.counts.mapCalls).toBe(0);
+    expect(resumedCalls.filter((call) => call.startsWith("reduce:0:"))).toEqual(
+      ["reduce:0:0-1"],
+    );
+  });
+
+  test("commits every in-flight parallel batch before honoring boundary cancellation", async () => {
+    const roots = await fixture();
+    for (const name of ["f.md", "g.md", "h.md"]) {
+      await writeFile(
+        join(roots.sourceRoot, name),
+        `# ${name}\n\nEvidence.\n`,
+        "utf8",
+      );
+    }
+    const limits = {
+      maxReduceArtifacts: 2,
+      maxReduceBytes: 10_000,
+      maxReduceTokens: 10_000,
+      maxShardDocuments: 1,
+    };
+    const controller = new AbortController();
+    let release!: () => void;
+    const inFlight = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let entered = 0;
+    const firstCalls: string[] = [];
+    const first = await compileLocalMarkdown({
+      ...roots,
+      limits,
+      model: recordingModel({
+        calls: firstCalls,
+        async reduce(batch) {
+          if (batch.level === 0) {
+            entered += 1;
+            if (entered === 4) {
+              controller.abort();
+              release();
+            }
+            await inFlight;
+          }
+          return {
+            artifacts: [
+              {
+                content: `# Reduced ${batch.batchId}\n`,
+                path: `reduced/${batch.level}-${batch.batchId}.md`,
+              },
+            ],
+          };
+        },
+      }),
+      reduceMaxConcurrency: 4,
+      signal: controller.signal,
+      sourceId: "parallel-reduce-cancel",
+    });
+
+    expect(first.status).toBe("incomplete");
+    expect(first.errors).toContainEqual(
+      expect.objectContaining({ errorClass: "cancelled", phase: "reduction" }),
+    );
+    expect(firstCalls.filter((call) => call.startsWith("reduce:0:"))).toEqual([
+      "reduce:0:0-0",
+      "reduce:0:0-1",
+      "reduce:0:0-2",
+      "reduce:0:0-3",
+    ]);
+    expect(firstCalls.some((call) => call.startsWith("reduce:1:"))).toBe(false);
+
+    const resumedCalls: string[] = [];
+    const resumed = await compileLocalMarkdown({
+      ...roots,
+      limits,
+      model: recordingModel({ calls: resumedCalls }),
+      reduceMaxConcurrency: 4,
+      sourceId: "parallel-reduce-cancel",
+    });
+
+    expect(resumed.status).toBe("complete");
+    expect(resumedCalls.some((call) => call.startsWith("reduce:0:"))).toBe(
+      false,
+    );
+    expect(resumedCalls.some((call) => call.startsWith("reduce:1:"))).toBe(
+      true,
+    );
+  });
+
   test("finishes publication when cancellation arrives during the final successful call", async () => {
     const roots = await fixture();
     const controller = new AbortController();

@@ -4,6 +4,7 @@ import {
   DEFAULT_MODEL_ID,
   DEFAULT_PROVIDER_RETRY_ATTEMPTS,
   DEFAULT_PROVIDER,
+  DEFAULT_REDUCE_MAX_CONCURRENCY,
   DEFAULT_VERTEX_LOCATION,
   getDefaultModelId,
   getProviderBaseUrlWarnings,
@@ -35,6 +36,7 @@ import {
   resolveProviderLocation,
   resolveProviderRegion,
   resolveProviderRetryAttempts,
+  resolveReduceMaxConcurrency,
 } from "../../src/config/constants.ts";
 
 describe("isValidModelId", () => {
@@ -282,6 +284,37 @@ describe("resolveProviderRetryAttempts", () => {
           OPENWIKI_PROVIDER_RETRY_ATTEMPTS: value,
         }),
       ).toThrow(/OPENWIKI_PROVIDER_RETRY_ATTEMPTS/u);
+    }
+  });
+});
+
+describe("resolveReduceMaxConcurrency", () => {
+  test("keeps Reduce sequential unless concurrency is explicitly configured", () => {
+    expect(resolveReduceMaxConcurrency({})).toBe(
+      DEFAULT_REDUCE_MAX_CONCURRENCY,
+    );
+  });
+
+  test("accepts the shell-safe key and the requested dashed compatibility key", () => {
+    expect(resolveReduceMaxConcurrency({ REDUCE_MAX_CONCURRENCY: " 4 " })).toBe(
+      4,
+    );
+    expect(resolveReduceMaxConcurrency({ "REDUCE-MAX-CONCURRENCY": "3" })).toBe(
+      3,
+    );
+    expect(
+      resolveReduceMaxConcurrency({
+        "REDUCE-MAX-CONCURRENCY": "2",
+        REDUCE_MAX_CONCURRENCY: "4",
+      }),
+    ).toBe(4);
+  });
+
+  test("rejects invalid Reduce concurrency", () => {
+    for (const value of ["", "   ", "0", "-1", "1.5", "abc", "1e2"]) {
+      expect(() =>
+        resolveReduceMaxConcurrency({ REDUCE_MAX_CONCURRENCY: value }),
+      ).toThrow(/REDUCE_MAX_CONCURRENCY/u);
     }
   });
 });

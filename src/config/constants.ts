@@ -54,6 +54,9 @@ export const NEBIUS_BASE_URL = "https://api.tokenfactory.nebius.com/v1/";
 export const OPENWIKI_PROVIDER_RETRY_ATTEMPTS_ENV_KEY =
   "OPENWIKI_PROVIDER_RETRY_ATTEMPTS";
 export const DEFAULT_PROVIDER_RETRY_ATTEMPTS = 3;
+export const REDUCE_MAX_CONCURRENCY_ENV_KEY = "REDUCE_MAX_CONCURRENCY";
+export const DASHED_REDUCE_MAX_CONCURRENCY_ENV_KEY = "REDUCE-MAX-CONCURRENCY";
+export const DEFAULT_REDUCE_MAX_CONCURRENCY = 1;
 export const OPENWIKI_GOOGLE_ACCESS_TOKEN_ENV_KEY =
   "OPENWIKI_GOOGLE_ACCESS_TOKEN";
 export const OPENWIKI_GOOGLE_CLIENT_ID_ENV_KEY = "OPENWIKI_GOOGLE_CLIENT_ID";
@@ -911,6 +914,34 @@ export function resolveProviderRetryAttempts(
   }
 
   return parsedRetryAttempts;
+}
+
+export function resolveReduceMaxConcurrency(
+  env: NodeJS.ProcessEnv = process.env,
+): number {
+  const rawConcurrency =
+    env[REDUCE_MAX_CONCURRENCY_ENV_KEY] ??
+    env[DASHED_REDUCE_MAX_CONCURRENCY_ENV_KEY];
+
+  if (rawConcurrency === undefined) {
+    return DEFAULT_REDUCE_MAX_CONCURRENCY;
+  }
+
+  const concurrency = rawConcurrency.trim();
+  if (!/^[1-9]\d*$/u.test(concurrency)) {
+    throw new Error(
+      `Invalid ${REDUCE_MAX_CONCURRENCY_ENV_KEY}. Expected a positive integer.`,
+    );
+  }
+
+  const parsedConcurrency = Number(concurrency);
+  if (!Number.isSafeInteger(parsedConcurrency)) {
+    throw new Error(
+      `Invalid ${REDUCE_MAX_CONCURRENCY_ENV_KEY}. Expected a positive integer.`,
+    );
+  }
+
+  return parsedConcurrency;
 }
 
 export function resolveOpenRouterProviderOnly(
