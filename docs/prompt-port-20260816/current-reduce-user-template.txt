@@ -1,0 +1,9 @@
+Merge and deduplicate this bounded set of intermediate OpenWiki pages.
+Return one or more self-contained Markdown pages. Keep source-grounded details,
+organize related facts, and remove only genuine duplication.
+
+snapshotId: ${snapshotId}
+level: ${level}
+batchId: ${batchId}
+artifacts:
+${JSON.stringify(artifacts.map(({ content, path }) => ({ content, path })))}
