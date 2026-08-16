@@ -26,3 +26,7 @@ results/
 summaries/
 __pycache__/
 *.pyc
+
+# B段 staging (disposable cache; the fork ledger is the source of truth).
+.openwiki/
+.scratch/

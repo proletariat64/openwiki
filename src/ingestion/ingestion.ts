@@ -47,6 +47,7 @@ import {
 import {
   getProviderContextWindowClass,
   resolveModelBackend,
+  resolveOrchestrator,
   resolvePiCallTimeoutMs,
   resolvePiMaxConcurrency,
   resolvePiThinkingLevel,
@@ -306,6 +307,7 @@ async function runLocalMarkdownIngestion({
       ),
       intent: localMarkdownIntent,
       model,
+      orchestrator: resolveOrchestrator(),
       onProgress: (progress) => {
         const counts =
           progress.completed === undefined || progress.total === undefined

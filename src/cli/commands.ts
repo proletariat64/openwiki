@@ -1,4 +1,8 @@
-import { isValidModelId, normalizeModelId } from "../config/constants.js";
+import {
+  isValidModelId,
+  normalizeModelId,
+  OPENWIKI_ORCHESTRATOR_ENV_KEY,
+} from "../config/constants.js";
 import type { OpenWikiCommand } from "../agent/types.js";
 import { resolveLanguage } from "../platform/language.js";
 import { isAuthProviderId } from "../auth/providers.js";
@@ -310,6 +314,25 @@ export function parseCommand(argv: string[]): CliCommand {
 
       if (arg === "--adopt-legacy") {
         adoptLegacy = true;
+        continue;
+      }
+
+      if (arg === "--orchestrator") {
+        const rawOrchestrator = optionArgs[index + 1];
+        if (
+          !rawOrchestrator ||
+          rawOrchestrator.startsWith("-") ||
+          !["fork-led", "pi-b"].includes(rawOrchestrator.toLowerCase())
+        ) {
+          return {
+            kind: "error",
+            exitCode: 1,
+            message: `--orchestrator requires "fork-led" or "pi-b".`,
+          };
+        }
+        process.env[OPENWIKI_ORCHESTRATOR_ENV_KEY] =
+          rawOrchestrator.toLowerCase();
+        index += 1;
         continue;
       }
 

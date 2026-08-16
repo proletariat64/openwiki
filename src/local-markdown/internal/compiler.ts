@@ -29,7 +29,11 @@ import {
   publishArtifacts,
   SourceChangedDuringPublicationError,
 } from "./publication.js";
-import { reduceArtifacts, type ReductionResult } from "./reduction.js";
+import {
+  reduceArtifacts,
+  reduceArtifactsPiB,
+  type ReductionResult,
+} from "./reduction.js";
 import {
   compileError,
   createReport,
@@ -487,24 +491,68 @@ export async function compileLocalMarkdown(
     }
 
     request.onProgress?.({ phase: "reduction" });
+    const reduceInput = {
+      artifacts: chunks.flatMap((chunk) => {
+        const receipt = receipts.get(chunk.id);
+        return receipt?.status === "contributed"
+          ? (receipt.artifacts ?? [])
+          : [];
+      }),
+      compatibilityKey,
+      counters,
+      ledger,
+      limits,
+      planId,
+      request,
+      runId,
+      snapshotId: manifest.snapshotId,
+    };
     let reduction: ReductionResult;
     try {
-      reduction = await reduceArtifacts({
-        artifacts: chunks.flatMap((chunk) => {
-          const receipt = receipts.get(chunk.id);
-          return receipt?.status === "contributed"
-            ? (receipt.artifacts ?? [])
-            : [];
-        }),
-        compatibilityKey,
-        counters,
-        ledger,
-        limits,
-        planId,
-        request,
-        runId,
-        snapshotId: manifest.snapshotId,
-      });
+      if (request.orchestrator === "pi-b") {
+        const stagingRoot =
+          request.reductionStagingRoot ??
+          join(request.wikiRoot, ".openwiki", "b-reduce");
+        const outcome = await reduceArtifactsPiB({
+          ...reduceInput,
+          stagingRoot,
+        });
+        if (outcome.kind === "waiting") {
+          const message = `B段: frozen ${String(outcome.frozenBatchIds.length)} batch(es) at level ${String(outcome.level)}; run the pi workflow then resume. Staging: ${outcome.stagingDir}`;
+          request.onProgress?.({ message, phase: "reduction" });
+          const errors: LocalMarkdownCompileError[] = [
+            {
+              errorClass: "orchestrator_waiting",
+              message,
+              phase: "reduction",
+            },
+          ];
+          const integrity = await inspectSourceIntegrity(
+            request.sourceRoot,
+            manifest,
+            errors,
+          );
+          const report = createReport({
+            counters,
+            chunks,
+            errors,
+            integrityChangedPaths: integrity.changedPaths,
+            integrityVerified: integrity.verified,
+            manifest,
+            receipts,
+            runId,
+            status: "incomplete",
+          });
+          return await finishRun(ledger, stateDirectory, report);
+        }
+        reduction = {
+          artifacts: outcome.artifacts,
+          invalidateAfterPublicationFailure:
+            outcome.invalidateAfterPublicationFailure,
+        };
+      } else {
+        reduction = await reduceArtifacts(reduceInput);
+      }
     } catch (error) {
       const cancelledDuringReduction =
         error instanceof DOMException && error.name === "AbortError";

@@ -58,6 +58,7 @@ export const REDUCE_MAX_CONCURRENCY_ENV_KEY = "REDUCE_MAX_CONCURRENCY";
 export const DASHED_REDUCE_MAX_CONCURRENCY_ENV_KEY = "REDUCE-MAX-CONCURRENCY";
 export const DEFAULT_REDUCE_MAX_CONCURRENCY = 1;
 export const OPENWIKI_MODEL_BACKEND_ENV_KEY = "OPENWIKI_MODEL_BACKEND";
+export const OPENWIKI_ORCHESTRATOR_ENV_KEY = "OPENWIKI_ORCHESTRATOR";
 export const OPENWIKI_PI_THINKING_LEVEL_ENV_KEY = "OPENWIKI_PI_THINKING_LEVEL";
 export const OPENWIKI_PI_CALL_TIMEOUT_MS_ENV_KEY =
   "OPENWIKI_PI_CALL_TIMEOUT_MS";
@@ -120,7 +121,10 @@ export type OpenWikiProvider =
  * providers delegate authentication to the AWS SDK credential provider chain.
  */
 export type ProviderAuthMethod =
-  "api-key" | "aws-sdk" | "external-cli" | "oauth";
+  | "api-key"
+  | "aws-sdk"
+  | "external-cli"
+  | "oauth";
 
 /**
  * A CLI that owns a provider credential and can perform its own interactive
@@ -976,6 +980,34 @@ export function resolveModelBackend(
 
   throw new Error(
     `Invalid ${OPENWIKI_MODEL_BACKEND_ENV_KEY}. Expected "langchain" or "pi-rpc".`,
+  );
+}
+
+export type Orchestrator = "fork-led" | "pi-b";
+
+/**
+ * Which orchestrator leads local Markdown reduction. Defaults to the fork-led
+ * loop (A段 adapter or langchain); `pi-b` (B段) freezes each level's batches
+ * to staging, lets a pi `workflow` run execute them, then ingests the reshaped
+ * results with deterministic nodeId + digest verification (see
+ * src/local-markdown/internal/reduction.ts `reduceArtifactsPiB`).
+ */
+export function resolveOrchestrator(
+  env: NodeJS.ProcessEnv = process.env,
+): Orchestrator {
+  const rawOrchestrator = env[OPENWIKI_ORCHESTRATOR_ENV_KEY];
+
+  if (rawOrchestrator === undefined) {
+    return "fork-led";
+  }
+
+  const orchestrator = rawOrchestrator.trim().toLowerCase();
+  if (orchestrator === "fork-led" || orchestrator === "pi-b") {
+    return orchestrator;
+  }
+
+  throw new Error(
+    `Invalid ${OPENWIKI_ORCHESTRATOR_ENV_KEY}. Expected "fork-led" or "pi-b".`,
   );
 }
 

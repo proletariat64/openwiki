@@ -118,7 +118,10 @@ export type LocalMarkdownCompilerLimits = {
 };
 
 export type LocalMarkdownRunIntent =
-  "rebuild" | "replan" | "retry-failed" | "update";
+  | "rebuild"
+  | "replan"
+  | "retry-failed"
+  | "update";
 
 export type LocalMarkdownCompileRequest = {
   adoptLegacy?: boolean;
@@ -127,7 +130,12 @@ export type LocalMarkdownCompileRequest = {
   limits?: LocalMarkdownCompilerLimits;
   model: LocalMarkdownModelAdapter;
   onProgress?: (event: LocalMarkdownCompileProgress) => void;
+  /** B段: when "pi-b", reduction freezes batches to staging and ingests
+   * reshaped results instead of calling the model adapter directly. */
+  orchestrator?: "fork-led" | "pi-b";
   reduceMaxConcurrency?: number;
+  /** B段 staging root (absolute). Defaults to <wikiRoot>/.openwiki/b-reduce. */
+  reductionStagingRoot?: string;
   signal?: AbortSignal;
   sourceId: string;
   sourceRoot: string;
