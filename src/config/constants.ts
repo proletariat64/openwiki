@@ -57,6 +57,15 @@ export const DEFAULT_PROVIDER_RETRY_ATTEMPTS = 3;
 export const REDUCE_MAX_CONCURRENCY_ENV_KEY = "REDUCE_MAX_CONCURRENCY";
 export const DASHED_REDUCE_MAX_CONCURRENCY_ENV_KEY = "REDUCE-MAX-CONCURRENCY";
 export const DEFAULT_REDUCE_MAX_CONCURRENCY = 1;
+export const OPENWIKI_MODEL_BACKEND_ENV_KEY = "OPENWIKI_MODEL_BACKEND";
+export const OPENWIKI_PI_THINKING_LEVEL_ENV_KEY = "OPENWIKI_PI_THINKING_LEVEL";
+export const OPENWIKI_PI_CALL_TIMEOUT_MS_ENV_KEY =
+  "OPENWIKI_PI_CALL_TIMEOUT_MS";
+export const OPENWIKI_PI_MAX_CONCURRENCY_ENV_KEY =
+  "OPENWIKI_PI_MAX_CONCURRENCY";
+export const DEFAULT_PI_THINKING_LEVEL = "medium";
+export const DEFAULT_PI_CALL_TIMEOUT_MS = 20 * 60 * 1_000;
+export const DEFAULT_PI_MAX_CONCURRENCY = 2;
 export const OPENWIKI_GOOGLE_ACCESS_TOKEN_ENV_KEY =
   "OPENWIKI_GOOGLE_ACCESS_TOKEN";
 export const OPENWIKI_GOOGLE_CLIENT_ID_ENV_KEY = "OPENWIKI_GOOGLE_CLIENT_ID";
@@ -938,6 +947,112 @@ export function resolveReduceMaxConcurrency(
   if (!Number.isSafeInteger(parsedConcurrency)) {
     throw new Error(
       `Invalid ${REDUCE_MAX_CONCURRENCY_ENV_KEY}. Expected a positive integer.`,
+    );
+  }
+
+  return parsedConcurrency;
+}
+
+export type ModelBackend = "langchain" | "pi-rpc";
+
+/**
+ * Which model backend drives local Markdown compilation. Defaults to the
+ * langchain adapter; `pi-rpc` runs the same compile against a `pi --mode rpc`
+ * subprocess (see src/local-markdown/pi-rpc-model-adapter.ts).
+ */
+export function resolveModelBackend(
+  env: NodeJS.ProcessEnv = process.env,
+): ModelBackend {
+  const rawBackend = env[OPENWIKI_MODEL_BACKEND_ENV_KEY];
+
+  if (rawBackend === undefined) {
+    return "langchain";
+  }
+
+  const backend = rawBackend.trim().toLowerCase();
+  if (backend === "langchain" || backend === "pi-rpc") {
+    return backend;
+  }
+
+  throw new Error(
+    `Invalid ${OPENWIKI_MODEL_BACKEND_ENV_KEY}. Expected "langchain" or "pi-rpc".`,
+  );
+}
+
+/**
+ * Thinking level applied to the `pi --mode rpc` subprocesses (RPC
+ * `set_thinking_level`). Valid levels: off/minimal/low/medium/high/xhigh/max;
+ * pi clamps to what the selected model supports.
+ */
+export function resolvePiThinkingLevel(
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const rawLevel = env[OPENWIKI_PI_THINKING_LEVEL_ENV_KEY];
+  const level = rawLevel?.trim();
+
+  if (level === undefined || level.length === 0) {
+    return DEFAULT_PI_THINKING_LEVEL;
+  }
+
+  if (
+    !["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(level)
+  ) {
+    throw new Error(
+      `Invalid ${OPENWIKI_PI_THINKING_LEVEL_ENV_KEY}. Expected one of off, minimal, low, medium, high, xhigh, max.`,
+    );
+  }
+
+  return level;
+}
+
+/** Per-call timeout budget for one pi map/reduce call. */
+export function resolvePiCallTimeoutMs(
+  env: NodeJS.ProcessEnv = process.env,
+): number {
+  const rawTimeout = env[OPENWIKI_PI_CALL_TIMEOUT_MS_ENV_KEY];
+
+  if (rawTimeout === undefined) {
+    return DEFAULT_PI_CALL_TIMEOUT_MS;
+  }
+
+  const timeout = rawTimeout.trim();
+  if (!/^[1-9]\d*$/u.test(timeout)) {
+    throw new Error(
+      `Invalid ${OPENWIKI_PI_CALL_TIMEOUT_MS_ENV_KEY}. Expected a positive integer.`,
+    );
+  }
+
+  const parsedTimeout = Number(timeout);
+  if (!Number.isSafeInteger(parsedTimeout)) {
+    throw new Error(
+      `Invalid ${OPENWIKI_PI_CALL_TIMEOUT_MS_ENV_KEY}. Expected a positive integer.`,
+    );
+  }
+
+  return parsedTimeout;
+}
+
+/** Number of long-lived `pi --mode rpc` worker processes in the pool. */
+export function resolvePiMaxConcurrency(
+  env: NodeJS.ProcessEnv = process.env,
+): number {
+  const rawConcurrency = env[OPENWIKI_PI_MAX_CONCURRENCY_ENV_KEY];
+
+  if (rawConcurrency === undefined) {
+    return DEFAULT_PI_MAX_CONCURRENCY;
+  }
+
+  const concurrency = rawConcurrency.trim();
+  if (!/^[1-9]\d*$/u.test(concurrency)) {
+    throw new Error(
+      `Invalid ${OPENWIKI_PI_MAX_CONCURRENCY_ENV_KEY}. Expected a positive integer.`,
+    );
+  }
+
+  const parsedConcurrency = Number(concurrency);
+  if (!Number.isSafeInteger(parsedConcurrency)) {
+    throw new Error(
+      `Invalid ${OPENWIKI_PI_MAX_CONCURRENCY_ENV_KEY}. Expected a positive integer.`,
     );
   }
 

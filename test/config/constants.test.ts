@@ -31,7 +31,11 @@ import {
   providerRequiresSecretKey,
   providerUsesAwsSdkCredentials,
   resolveConfiguredProvider,
+  resolveModelBackend,
   resolveOpenRouterProviderOnly,
+  resolvePiCallTimeoutMs,
+  resolvePiMaxConcurrency,
+  resolvePiThinkingLevel,
   resolveProviderBaseUrl,
   resolveProviderLocation,
   resolveProviderRegion,
@@ -315,6 +319,91 @@ describe("resolveReduceMaxConcurrency", () => {
       expect(() =>
         resolveReduceMaxConcurrency({ REDUCE_MAX_CONCURRENCY: value }),
       ).toThrow(/REDUCE_MAX_CONCURRENCY/u);
+    }
+  });
+});
+
+describe("resolveModelBackend", () => {
+  test("defaults to the langchain backend", () => {
+    expect(resolveModelBackend({})).toBe("langchain");
+  });
+
+  test("accepts pi-rpc and langchain, case-insensitively", () => {
+    expect(resolveModelBackend({ OPENWIKI_MODEL_BACKEND: "pi-rpc" })).toBe(
+      "pi-rpc",
+    );
+    expect(resolveModelBackend({ OPENWIKI_MODEL_BACKEND: " Pi-RPC " })).toBe(
+      "pi-rpc",
+    );
+    expect(resolveModelBackend({ OPENWIKI_MODEL_BACKEND: "langchain" })).toBe(
+      "langchain",
+    );
+  });
+
+  test("rejects unknown backends", () => {
+    expect(() =>
+      resolveModelBackend({ OPENWIKI_MODEL_BACKEND: "copilot" }),
+    ).toThrow(/OPENWIKI_MODEL_BACKEND/u);
+  });
+});
+
+describe("resolvePiThinkingLevel", () => {
+  test("defaults to medium", () => {
+    expect(resolvePiThinkingLevel({})).toBe("medium");
+  });
+
+  test("accepts any documented pi thinking level", () => {
+    expect(resolvePiThinkingLevel({ OPENWIKI_PI_THINKING_LEVEL: "max" })).toBe(
+      "max",
+    );
+    expect(
+      resolvePiThinkingLevel({ OPENWIKI_PI_THINKING_LEVEL: " off " }),
+    ).toBe("off");
+  });
+
+  test("rejects unknown levels", () => {
+    expect(() =>
+      resolvePiThinkingLevel({ OPENWIKI_PI_THINKING_LEVEL: "turbo" }),
+    ).toThrow(/OPENWIKI_PI_THINKING_LEVEL/u);
+  });
+});
+
+describe("resolvePiCallTimeoutMs", () => {
+  test("defaults to 20 minutes", () => {
+    expect(resolvePiCallTimeoutMs({})).toBe(20 * 60 * 1_000);
+  });
+
+  test("accepts a positive integer", () => {
+    expect(
+      resolvePiCallTimeoutMs({ OPENWIKI_PI_CALL_TIMEOUT_MS: "15000" }),
+    ).toBe(15_000);
+  });
+
+  test("rejects invalid timeouts", () => {
+    for (const value of ["", "   ", "0", "-1", "1.5", "abc"]) {
+      expect(() =>
+        resolvePiCallTimeoutMs({ OPENWIKI_PI_CALL_TIMEOUT_MS: value }),
+      ).toThrow(/OPENWIKI_PI_CALL_TIMEOUT_MS/u);
+    }
+  });
+});
+
+describe("resolvePiMaxConcurrency", () => {
+  test("defaults to 2 workers", () => {
+    expect(resolvePiMaxConcurrency({})).toBe(2);
+  });
+
+  test("accepts a positive integer", () => {
+    expect(resolvePiMaxConcurrency({ OPENWIKI_PI_MAX_CONCURRENCY: "4" })).toBe(
+      4,
+    );
+  });
+
+  test("rejects invalid concurrency", () => {
+    for (const value of ["", "   ", "0", "-1", "1.5", "abc"]) {
+      expect(() =>
+        resolvePiMaxConcurrency({ OPENWIKI_PI_MAX_CONCURRENCY: value }),
+      ).toThrow(/OPENWIKI_PI_MAX_CONCURRENCY/u);
     }
   });
 });
