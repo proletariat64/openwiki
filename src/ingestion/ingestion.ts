@@ -37,12 +37,22 @@ import {
   compileLocalMarkdown,
   type LocalMarkdownCompileReport,
   type LocalMarkdownRunIntent,
+  type LocalMarkdownModelAdapter,
 } from "../local-markdown/compiler.js";
 import { createLocalMarkdownModelAdapter } from "../local-markdown/model-adapter.js";
 import {
+  createPiRpcModelAdapter,
+  PiRpcPool,
+} from "../local-markdown/pi-rpc-model-adapter.js";
+import {
   getProviderContextWindowClass,
+  resolveModelBackend,
+  resolvePiCallTimeoutMs,
+  resolvePiMaxConcurrency,
+  resolvePiThinkingLevel,
   resolveReduceMaxConcurrency,
 } from "../config/constants.js";
+import type { ModelBackend } from "../config/constants.js";
 
 const INGESTION_WINDOW_HOURS = 24;
 
@@ -282,55 +292,95 @@ async function runLocalMarkdownIngestion({
     modelId,
     onEvent: emit,
   });
-  const compilerReport = await compileLocalMarkdown({
-    adoptLegacy,
-    contextWindowClass: getProviderContextWindowClass(
-      configured.provider,
-      configured.modelId,
-    ),
-    intent: localMarkdownIntent,
-    model: createLocalMarkdownModelAdapter({
-      identity: {
-        model: configured.modelId,
-        provider: configured.provider,
-      },
-      model: configured.model,
-    }),
-    onProgress: (progress) => {
-      const counts =
-        progress.completed === undefined || progress.total === undefined
-          ? ""
-          : ` ${String(progress.completed)}/${String(progress.total)}`;
-      emitText(emit, `Local Markdown ${progress.phase}${counts}\n`);
-    },
-    reduceMaxConcurrency: resolveReduceMaxConcurrency(),
-    signal,
-    sourceId: sourceConfig.id,
-    sourceRoot,
-    stateRoot: openWikiHomeDir,
-    wikiRoot: cwd,
+  const { dispose, model } = createLocalMarkdownCompileModel({
+    backend: resolveModelBackend(),
+    configured,
+    cwd,
   });
-  emitText(
-    emit,
-    `Local Markdown ${compilerReport.status}: ${String(
-      compilerReport.counts.terminalChunks,
-    )}/${String(compilerReport.counts.plannedChunks)} chunks terminal; ${String(
-      compilerReport.counts.reusedChunks,
-    )} reused.\n`,
-  );
-  for (const error of compilerReport.errors) {
+  try {
+    const compilerReport = await compileLocalMarkdown({
+      adoptLegacy,
+      contextWindowClass: getProviderContextWindowClass(
+        configured.provider,
+        configured.modelId,
+      ),
+      intent: localMarkdownIntent,
+      model,
+      onProgress: (progress) => {
+        const counts =
+          progress.completed === undefined || progress.total === undefined
+            ? ""
+            : ` ${String(progress.completed)}/${String(progress.total)}`;
+        emitText(emit, `Local Markdown ${progress.phase}${counts}\n`);
+      },
+      reduceMaxConcurrency: resolveReduceMaxConcurrency(),
+      signal,
+      sourceId: sourceConfig.id,
+      sourceRoot,
+      stateRoot: openWikiHomeDir,
+      wikiRoot: cwd,
+    });
     emitText(
       emit,
-      `Local Markdown ${error.phase}/${error.errorClass}: ${error.message}\n`,
+      `Local Markdown ${compilerReport.status}: ${String(
+        compilerReport.counts.terminalChunks,
+      )}/${String(compilerReport.counts.plannedChunks)} chunks terminal; ${String(
+        compilerReport.counts.reusedChunks,
+      )} reused.\n`,
     );
+    for (const error of compilerReport.errors) {
+      emitText(
+        emit,
+        `Local Markdown ${error.phase}/${error.errorClass}: ${error.message}\n`,
+      );
+    }
+    return {
+      compilerReport,
+      connectorId: connector.id,
+      displayName: getSourceDisplayName(connector, sourceConfig),
+      rawFiles: [],
+      sourceInstanceId: sourceConfig.id,
+      status: compilerReport.status === "complete" ? "compiled" : "error",
+    };
+  } finally {
+    // Kill any live pi workers (backend "pi-rpc") on completion or failure.
+    dispose();
+  }
+}
+
+function createLocalMarkdownCompileModel(input: {
+  backend: ModelBackend;
+  configured: Awaited<ReturnType<typeof createConfiguredOpenWikiModel>>;
+  cwd: string;
+}): { dispose: () => void; model: LocalMarkdownModelAdapter } {
+  const identity = {
+    model: input.configured.modelId,
+    provider: input.configured.provider,
+  };
+  if (input.backend === "pi-rpc") {
+    const thinkingLevel = resolvePiThinkingLevel();
+    const pool = new PiRpcPool({
+      cwd: input.cwd,
+      model: `${identity.provider}/${identity.model}`, // `pi --model <provider>/<id>`
+      size: resolvePiMaxConcurrency(),
+      thinkingLevel,
+    });
+    return {
+      dispose: () => pool.dispose(),
+      model: createPiRpcModelAdapter({
+        identity,
+        pool,
+        thinkingLevel,
+        callTimeoutMs: resolvePiCallTimeoutMs(),
+      }),
+    };
   }
   return {
-    compilerReport,
-    connectorId: connector.id,
-    displayName: getSourceDisplayName(connector, sourceConfig),
-    rawFiles: [],
-    sourceInstanceId: sourceConfig.id,
-    status: compilerReport.status === "complete" ? "compiled" : "error",
+    dispose: () => undefined,
+    model: createLocalMarkdownModelAdapter({
+      identity,
+      model: input.configured.model,
+    }),
   };
 }
 
