@@ -48,4 +48,22 @@ export default tseslint.config(
       },
     },
   },
+  // ESM scripts (scripts/b-reshape.mjs) run under Node. The extra
+  // `agent`/`args`/`parallel`/`phase` globals are the pi `workflow` tool's
+  // orchestration DSL: scripts/b-reduce-level.mjs is inlined into that
+  // restricted child (no Node runtime) and is never executed as a Node module.
+  {
+    files: ["**/*.mjs", "**/*.mts"],
+    languageOptions: {
+      sourceType: "module",
+      globals: {
+        agent: "readonly",
+        args: "readonly",
+        console: "readonly",
+        parallel: "readonly",
+        phase: "readonly",
+        process: "readonly",
+      },
+    },
+  },
 );
